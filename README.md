@@ -7,7 +7,28 @@ The PSP game translated ahead of time from its MIPS code to C++ and run natively
 (1,812,267,008 bytes). Don't publish `game/`, `generated*/` or `analysis/`: they are, or are made
 from, the game.
 
+## Install
+
+You need a 64-bit PC running Linux, a graphics card with OpenGL 4.5, and the North American version of the game
+(ULUS-10070) as a disc image (`.iso`) or a folder with its files. The installer checks this and says so if it cannot
+use your copy.
+
+1. Get `SplinterCellEssentialsInstaller.run`; `installer/make_installer.sh` packs it into `dist/`.
+2. Right-click it and choose **Run as a Program**, or run it in a terminal.
+3. Choose your copy and where to install, and press **Install**. It compiles the game on your PC, which takes several
+   minutes, and 2.5 GB while it works. The game itself takes 1.5 GB.
+
+The window needs GTK 4, libadwaita 1.6 or newer and PyGObject. It offers to install the build tools it needs if any
+are missing. Without a window: `./SplinterCellEssentialsInstaller.run --source <iso or folder> --dest <folder>`.
+Installing again to the same folder updates the game and keeps saves and settings, which are in its `host/` folder.
+After a system upgrade that brings a new major version of FFmpeg, do that too. Tested on Fedora 45 only.
+
+To remove the game, delete its folder and `~/.local/share/applications/splintercell.desktop`.
+
 ## Rebuild from nothing
+
+For working on the port; to play, use the installer.
+
 
 Needs Fedora 45 or similar with `podman`, `python3`, SDL2 and ffmpeg libraries, internet for the
 container's first build, and about 3 GB of space.
@@ -50,6 +71,7 @@ Keys are listed at the top of `play.sh`. The log is `logs/play.txt`.
 | `patches/host_base.patch` | Those changes only, against `make_host.py` + `patch_host.py` output |
 | `patches/psprecomp.patch` | Fixes to the translator |
 | `third_party/` | The PSPRecomp version used (f6e7d41), without its GTA code |
+| `installer/` | The installer: `engine.py` does the work, `gui.py` is its window, `make_installer.sh` packs both with the source |
 | `scripts/` | Test and inspection tools; the `*test.sh` ones run the game with a hidden window |
 
 ## Worth knowing

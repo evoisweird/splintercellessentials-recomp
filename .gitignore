@@ -13,6 +13,7 @@
 /host/VCSAudio.log
 /host/settings.ini
 /build/
+/dist/
 /logs/
 /tools/
 __pycache__/
