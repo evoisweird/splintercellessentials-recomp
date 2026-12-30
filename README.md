@@ -175,3 +175,9 @@ and `scripts/insync.py` compares where each of them has the players, frame by fr
 ## Not done
 
 - Later missions were only test-run for about 10 seconds each; the ending was tested by faking the hand-over.
+
+## License
+
+[MIT](LICENSE). Parts of `host/` come from [PSPRecomp](https://github.com/jessicanataliagta/PSPRecomp), also MIT. The subtitle
+letters are made from Liberation Sans (SIL Open Font License 1.1). The license covers this port's code only, not the
+game, which belongs to its owners.
