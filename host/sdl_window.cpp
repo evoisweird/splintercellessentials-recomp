@@ -79,6 +79,12 @@ void poll() {
         x += stick(SDL_CONTROLLER_AXIS_LEFTX); y += stick(SDL_CONTROLLER_AXIS_LEFTY);
         cx += stick(SDL_CONTROLLER_AXIS_RIGHTX); cy += stick(SDL_CONTROLLER_AXIS_RIGHTY);
     }
+    // SCE_PAD=FILE: test runs steer by writing "BUTTONS(hex) X Y" (sticks -1 to 1) to this file.
+    static const char *pad_file = std::getenv("SCE_PAD");
+    if (pad_file) if (std::FILE *f = std::fopen(pad_file, "r")) {
+        unsigned b = 0; float px = 0, py = 0; if (std::fscanf(f, "%x %f %f", &b, &px, &py) >= 1) { s.buttons |= b; x += px; y += py; }
+        std::fclose(f);
+    }
     if (settings_visible()) {
         const std::uint32_t b = s.buttons | test_buttons();
         const SettingsChange change = settings_input({(b & Up) != 0u || y < -0.5f, (b & Down) != 0u || y > 0.5f, (b & Left) != 0u || x < -0.5f, (b & Right) != 0u || x > 0.5f,

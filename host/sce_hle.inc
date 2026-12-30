@@ -1,6 +1,7 @@
 // Splinter Cell Essentials: system calls the GTA host did not need.
 // Included at the end of vcs_profile.cpp so it can reach the thread/file tables.
 #include <ctime>
+#include "adhoc.inc"
 namespace vcs {
 static std::string sce_cwd = "/";
 
@@ -100,43 +101,7 @@ void sce_install(psprecomp::Runtime &runtime) {
         if (n != 0u && (!d || !s)) { ctx.set_gpr(2, 0x80000103u); return; }
         if (n != 0u) std::memmove(d, s, n);
         ctx.set_gpr(2, 0u); });
-    // Wireless play: the network starts, but like a console with its WLAN switch off it never connects.
-    constant("sceUtility", 0x1579a159u, 0u); // sceUtilityLoadNetModule
-    constant("sceUtility", 0x64d50c56u, 0u); // sceUtilityUnloadNetModule
-    constant("sceNet", 0x39af39a6u, 0u); // sceNetInit
-    constant("sceNet", 0x281928a9u, 0u); // sceNetTerm
-    constant("sceNetAdhoc", 0xe1d621d7u, 0u); // sceNetAdhocInit
-    constant("sceNetAdhoc", 0xa62c6f57u, 0u); // sceNetAdhocTerm
-    constant("sceNetAdhocctl", 0xe26f226eu, 0u); // sceNetAdhocctlInit
-    constant("sceNetAdhocctl", 0x9d689e13u, 0u); // sceNetAdhocctlTerm
-    constant("sceNetAdhocctl", 0x6402490bu, 0u); // sceNetAdhocctlDelHandler
-    constant("sceNetAdhocctl", 0x34401d65u, 0u); // sceNetAdhocctlDisconnect
-    constant("sceNetAdhoc", 0x157e6225u, 0x80410B03u); // sceNetAdhocPtpClose
-    constant("sceNetAdhoc", 0x4da4c788u, 0x80410B03u); // sceNetAdhocPtpSend
-    constant("sceNetAdhoc", 0x6f92741bu, 0x80410B03u); // sceNetAdhocPdpCreate
-    constant("sceNetAdhoc", 0x7f27bb5eu, 0x80410B03u); // sceNetAdhocPdpDelete
-    constant("sceNetAdhoc", 0x877f6d66u, 0x80410B03u); // sceNetAdhocPtpOpen
-    constant("sceNetAdhoc", 0x8bea2b3eu, 0x80410B03u); // sceNetAdhocPtpRecv
-    constant("sceNetAdhoc", 0x9ac2eeacu, 0x80410B03u); // sceNetAdhocPtpFlush
-    constant("sceNetAdhoc", 0x9df81198u, 0x80410B03u); // sceNetAdhocPtpAccept
-    constant("sceNetAdhoc", 0xabed3790u, 0x80410B03u); // sceNetAdhocPdpSend
-    constant("sceNetAdhoc", 0xdfe53e03u, 0x80410B03u); // sceNetAdhocPdpRecv
-    constant("sceNetAdhoc", 0xe08bdac1u, 0x80410B03u); // sceNetAdhocPtpListen
-    constant("sceNetAdhoc", 0xfc6fc07bu, 0x80410B03u); // sceNetAdhocPtpConnect
-    constant("sceNetAdhocctl", 0x08fff7a0u, 0x80410B03u); // sceNetAdhocctlScan
-    constant("sceNetAdhocctl", 0x0ad043edu, 0x80410B03u); // sceNetAdhocctlConnect
-    constant("sceNetAdhocctl", 0x5e7f79c9u, 0x80410B03u); // sceNetAdhocctlJoin
-    constant("sceNetAdhocctl", 0x81aee1beu, 0x80410B03u); // sceNetAdhocctlGetScanInfo
-    constant("sceNetAdhocctl", 0xec0635c1u, 0x80410B03u); // sceNetAdhocctlCreate
-    constant("sceNetAdhocctl", 0x20b317a0u, 1u); // sceNetAdhocctlAddHandler
-    runtime.register_hle("sceNetAdhocctl", 0x75ecd386u, [](RT &rt, CTX &ctx) {
-        if (ctx.gpr[4]) rt.memory().store32(ctx.gpr[4], 0u); ctx.set_gpr(2, 0u); }); // state: disconnected
-    runtime.register_hle("sceNet", 0x0bf0a3aeu, [](RT &rt, CTX &ctx) {
-        for (std::uint32_t i = 0; i < 6u; ++i) rt.memory().store8(ctx.gpr[4] + i, i == 0u ? 2u : static_cast<std::uint8_t>(i)); ctx.set_gpr(2, 0u); });
-    runtime.register_hle("sceNet", 0x89360950u, [](RT &rt, CTX &ctx) {
-        char out[18]; const auto b = [&](std::uint32_t i) { return static_cast<unsigned>(rt.memory().load8(ctx.gpr[4] + i)); };
-        std::snprintf(out, sizeof out, "%02x:%02x:%02x:%02x:%02x:%02x", b(0), b(1), b(2), b(3), b(4), b(5));
-        for (std::uint32_t i = 0; i < sizeof out; ++i) rt.memory().store8(ctx.gpr[5] + i, static_cast<std::uint8_t>(out[i])); ctx.set_gpr(2, 0u); });
+    adhoc::install(runtime);
     // libc time
     runtime.register_hle("UtilsForUser", 0x71EC4271u, [](RT &rt, CTX &ctx) {
         const std::uint64_t us = 1136073600ull * 1000000ull + virtual_time_us;

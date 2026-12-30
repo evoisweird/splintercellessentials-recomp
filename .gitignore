@@ -15,5 +15,6 @@
 /build/
 /dist/
 /logs/
+/player2/
 /tools/
 __pycache__/

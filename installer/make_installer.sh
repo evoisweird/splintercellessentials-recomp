@@ -7,7 +7,8 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 top=$tmp/splintercell-installer; pay=$top/payload
 mkdir -p "$pay"/{host,tools,licenses} "$root/dist"
 cp "$root"/installer/{engine.py,gui.py,start.sh,play.sh,icon.svg,disc-files.txt} "$top"
-chmod +x "$top"/{start,play}.sh
+cp "$root/play2.sh" "$top"
+chmod +x "$top"/{start,play,play2}.sh
 cp "$root/CMakeLists.txt" "$pay"
 # Only what the repository knows: host/ on this computer also has saves and settings
 (cd "$root" && git ls-files -z host) | tar cf - -C "$root" --null -T - | tar xf - -C "$pay"

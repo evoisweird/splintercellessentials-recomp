@@ -25,9 +25,9 @@
 #include <vector>
 namespace psprecomp { void register_generated_functions(Runtime &); }
 // The translated code of the game's camera; each unit covers 16 KB of the program from 0x08804000.
-namespace psprecomp { void recomp_unit_0030(Runtime &, AllegrexContext &); void recomp_unit_0106(Runtime &, AllegrexContext &); void recomp_unit_0015(Runtime &, AllegrexContext &); void recomp_unit_0050(Runtime &, AllegrexContext &); void recomp_unit_0051(Runtime &, AllegrexContext &); void recomp_unit_0182(Runtime &, AllegrexContext &); void recomp_unit_0185(Runtime &, AllegrexContext &); }
+namespace psprecomp { void recomp_unit_0030(Runtime &, AllegrexContext &); void recomp_unit_0106(Runtime &, AllegrexContext &); void recomp_unit_0117(Runtime &, AllegrexContext &); void recomp_unit_0015(Runtime &, AllegrexContext &); void recomp_unit_0050(Runtime &, AllegrexContext &); void recomp_unit_0051(Runtime &, AllegrexContext &); void recomp_unit_0182(Runtime &, AllegrexContext &); void recomp_unit_0185(Runtime &, AllegrexContext &); }
 namespace vcs { void sce_install(psprecomp::Runtime &); extern bool (*sce_swap_is_free)(psprecomp::Runtime &);
-    extern std::uint64_t (*sce_frame_period)(); extern bool (*sce_is_frame_delay)(const psprecomp::AllegrexContext &); std::uint64_t sce_guest_time_us(); }
+    extern std::uint64_t (*sce_frame_period)(); extern bool (*sce_is_frame_delay)(const psprecomp::AllegrexContext &); std::uint64_t sce_guest_time_us(); bool sce_net_joined(); }
 namespace vcs { std::string sce_format_public(psprecomp::Runtime &, psprecomp::AllegrexContext &, unsigned); }
 namespace {
 using psprecomp::Runtime; using psprecomp::AllegrexContext;
@@ -211,16 +211,18 @@ void perspective(Runtime &rt, AllegrexContext &ctx) {
 // 30 frames a second in missions and 20 in the menu program. Above 30 that wait is left out and the buffer swap
 // keeps the chosen pace. The engine moves things by the time a frame took, so the game's speed stays the same.
 constexpr std::uint64_t kShortestFrame = 1250u;
+// Two copies playing each other go through the same frames in step, so they keep the PSP's pace.
+int frame_rate() { return vcs::sce_net_joined() ? 30 : vcs::settings().frame_rate; }
 std::uint64_t frame_period() {
-    const int rate = vcs::settings().frame_rate; if (rate == 30) return 0u;
+    const int rate = frame_rate(); if (rate == 30) return 0u;
     return rate <= 0 ? kShortestFrame : (1'000'000u + static_cast<unsigned>(rate) / 2u) / static_cast<unsigned>(rate);
 }
-bool is_frame_delay(const AllegrexContext &ctx) { return ctx.gpr[31] == kFrameDelay && vcs::settings().frame_rate != 30; }
+bool is_frame_delay(const AllegrexContext &ctx) { return ctx.gpr[31] == kFrameDelay && frame_rate() != 30; }
 // The game's clock adds each step to a float that soon has little precision left for short steps. This keeps the
 // exact time. In missions appSeconds() is the time now; in the menu program it is the time of the frame, which
 // the game moves on by 1/20 s per frame and the main loop waits for: here it moves on by what the frame took.
 double clock_total = 0, frame_step = 0; std::uint64_t clock_from = 0, frame_from = 0; bool clock_runs = false;
-bool own_pace() { return vcs::settings().frame_rate == 30; }
+bool own_pace() { return frame_rate() == 30; }
 void exact_clock(Runtime &rt, AllegrexContext &ctx) {
     auto &m = rt.memory(); const std::uint64_t now = vcs::sce_guest_time_us(); const bool frame = ctx.gpr[31] == kLoopClock;
     if (own_pace()) { clock_runs = false; frame_step = 0; psprecomp::recomp_unit_0030(rt, ctx); return; }
@@ -242,6 +244,27 @@ void exact_tick(Runtime &rt, AllegrexContext &ctx) {
     if (frame_step > 0 && std::abs(ctx.fpr[12] - frame_step) < 0.004) ctx.fpr[12] = static_cast<float>(frame_step);
     psprecomp::recomp_unit_0106(rt, ctx);
 }
+#ifdef SCE_MENU
+// SCE_NET_POSITIONS=1: where each copy has the player whose buttons it handles, for every frame of a match. The
+// "own" lines of one copy and the "other" lines of the other must be the same.
+void net_position(Runtime &rt, AllegrexContext &ctx, const char *who) {
+    static const bool on = std::getenv("SCE_NET_POSITIONS") != nullptr; if (!on) return;
+    auto &m = rt.memory(); const std::uint32_t node = ctx.gpr[4], pawn = m.load32(ctx.gpr[6] + 1488u);
+    if (m.load32(node + 12u) == 5u && m.contains(pawn, 480u)) {
+        std::ostringstream o; o << "[net-position] " << who << ' ' << m.load32(node + 28u); for (std::uint32_t i = 432u; i < 476u; i += 4u) o << ' ' << std::hex << m.load32(pawn + i);
+        std::cerr << o.str() << "\n";
+    }
+}
+// ENode::SendPadInfo and ReadPadInfo(node, buttons, player controller), once per frame each; 5 is a running match.
+void net_send(Runtime &rt, AllegrexContext &ctx) {
+    auto &m = rt.memory(); if (m.load32(ctx.gpr[4] + 12u) == 5u) vcs::match_own_turn(m, m.load32(ctx.gpr[4] + 28u), ctx.gpr[6]);
+    net_position(rt, ctx, "own"); psprecomp::recomp_unit_0117(rt, ctx);
+}
+void net_read(Runtime &rt, AllegrexContext &ctx) {
+    auto &m = rt.memory(); if (m.load32(ctx.gpr[4] + 12u) == 5u) vcs::match_other_turn(m.load32(ctx.gpr[4] + 28u), ctx.gpr[6]);
+    net_position(rt, ctx, "other"); psprecomp::recomp_unit_0117(rt, ctx);
+}
+#endif
 // PSPVolatileRecoveryManager rereads the level's display lists 1 KB per buffer swap after a dialog
 // or load; on a PSP those swaps don't wait for the screen.
 bool reloading(Runtime &rt) {
@@ -357,6 +380,7 @@ int main(int argc, char **argv) {
         runtime.register_function(kClock, &exact_clock, "clock"); runtime.register_function(kTick, &exact_tick, "engine tick");
 #ifdef SCE_MENU
         runtime.register_function(kClockStep, &clock_step, "clock step");
+        runtime.register_function(0x089D906Cu, &net_send, "ENode::SendPadInfo"); runtime.register_function(0x089D8B3Cu, &net_read, "ENode::ReadPadInfo");
 #endif
         const bool main_menu = kThisIsMenu && (line.rfind("S_0_0", 0) == 0 || line.rfind("s_0_0", 0) == 0);   // the menu program also runs the bonus missions
         if (main_menu) vcs::settings_enable(root / "PSP_GAME/USRDIR/SYSTEM/BIOST___.TTF");

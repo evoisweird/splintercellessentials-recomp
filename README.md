@@ -57,6 +57,16 @@ Keys are listed at the top of `play.sh`. The log is `logs/play.txt`.
 
 **Your save is `host/SAVEDATA/`.** It is not in this repository, so back it up separately.
 
+### Multiplayer
+
+Two copies on the same PC can play each other: start `./play.sh` and `./play2.sh` (a second copy in a window, with its
+own profile in `player2/`; an installed game has both scripts in its folder), choose Multiplayer in both, use a profile with a different name in each, then host in one
+and search in the other. Matches run at the PSP's pace, 20 frames a second, whatever the frame rate setting says,
+because both copies go through the same frames in step. Playing between two PCs is not possible yet.
+
+`host/adhoc.inc` carries the PSP's wireless play over UDP ports 10070 to 10077, on this PC only. `scripts/two.sh` runs
+two hidden copies for tests and `scripts/insync.py` compares where each of them has the players, frame by frame.
+
 ## What is where
 
 | Path | What |

@@ -486,7 +486,8 @@ class Install:
 
     def _finish(self):
         shutil.copy(os.path.join(HERE, "icon.svg"), self.stage)
-        shutil.copy(os.path.join(HERE, "play.sh"), self.stage)
+        for name in ("play.sh", "play2.sh"):
+            shutil.copy(os.path.join(HERE, name), self.stage)
         shutil.copytree(os.path.join(PAYLOAD, "licenses"), os.path.join(self.stage, "licenses"))
         with open(os.path.join(self.stage, MARKER), "w") as f:
             json.dump({"name": NAME, "version": 1, "installed": time.strftime("%Y-%m-%d")}, f)

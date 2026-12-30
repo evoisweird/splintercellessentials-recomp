@@ -1,6 +1,8 @@
 #include "settings.hpp"
 #include "psprecomp/guest_memory.hpp"
 #include <algorithm>
+#include <utility>
+#include <tuple>
 #include <array>
 #include <bit>
 #include <chrono>
@@ -304,14 +306,41 @@ bool mouse_camera_in_use() {
 // The game's camera object: +11056 mode (settings of 192 bytes each), +11060 player controller, +11068 the
 // character. Rotations are at +448 (pitch, yaw), 65536 to the full circle. The game then adds the stick,
 // applies its limits and moves the camera.
-void mouse_turn_camera(psprecomp::GuestMemory &m, std::uint32_t camera, bool sam) {
-    camera_seen = 8; camera_time = std::chrono::steady_clock::now();
+namespace {
+struct Owed { int yaw = 0, pitch = 0; std::uint32_t since = 0; };
+std::array<MouseTurn, 64> own_turns, other_turns; std::map<std::uint32_t, Owed> owed; std::uint32_t match_frame = 0; bool in_match = false;
+// What the mouse has moved since the last time, in the game's angles.
+std::pair<int, int> take_mouse(psprecomp::GuestMemory &m, std::uint32_t controller) {
     // 10: 0.05 degrees per count. Slower through a scope: +888 of the controller is the viewing angle, normally 75.
-    const float view = std::bit_cast<float>(m.load32(m.load32(camera + 11060u) + 888u));
+    const float view = std::bit_cast<float>(m.load32(controller + 888u));
     const double zoom = view > 1 && view < 75 ? std::tan(view * 0.0087266) / std::tan(75 * 0.0087266) : 1.0;
     const Settings &s = settings(); const double turn = s.mouse * 0.005 * 65536.0 / 360.0 * zoom;
     const int yaw = static_cast<int>(mouse_x * turn), pitch = static_cast<int>((s.invert ? mouse_y : -mouse_y) * turn);
     mouse_x -= yaw / turn; mouse_y -= (s.invert ? pitch : -pitch) / turn;
+    return {yaw, pitch};
+}
+void owe(std::uint32_t controller, const std::array<MouseTurn, 64> &turns, std::uint32_t frame) {
+    if (frame < 2u) { if (!in_match || frame < match_frame) owed.clear(); }
+    in_match = true; match_frame = frame; auto &o = owed[controller]; const MouseTurn &t = turns[(frame - 2u) % 64u];
+    if (o.yaw == 0 && o.pitch == 0) o.since = frame; else if (frame - o.since > 5u) o = Owed{0, 0, frame};   // not the kind of camera that turns
+    if (frame >= 2u && t.frame == frame - 2u) { o.yaw += t.yaw; o.pitch += t.pitch; }
+}
+}
+void match_own_turn(psprecomp::GuestMemory &m, std::uint32_t frame, std::uint32_t controller) {
+    const auto [yaw, pitch] = take_mouse(m, controller); own_turns[frame % 64u] = {frame, yaw, pitch}; owe(controller, own_turns, frame);
+}
+void match_other_turn(std::uint32_t frame, std::uint32_t controller) { owe(controller, other_turns, frame); }
+MouseTurns match_turns() {
+    MouseTurns out; for (std::uint32_t i = 0; i < out.size(); ++i) if (in_match && match_frame >= i) out[i] = own_turns[(match_frame - i) % 64u];
+    return out;
+}
+void match_received(const MouseTurns &turns) { for (const MouseTurn &t : turns) if (t.frame != 0xFFFFFFFFu) other_turns[t.frame % 64u] = t; }
+void match_over() { in_match = false; owed.clear(); own_turns = {}; other_turns = {}; }
+void mouse_turn_camera(psprecomp::GuestMemory &m, std::uint32_t camera, bool sam) {
+    camera_seen = 8; camera_time = std::chrono::steady_clock::now();
+    const std::uint32_t controller = m.load32(camera + 11060u); int yaw = 0, pitch = 0;
+    if (in_match) { if (const auto o = owed.find(controller); o != owed.end()) { yaw = o->second.yaw; pitch = o->second.pitch; o->second.yaw = o->second.pitch = 0; } }
+    else std::tie(yaw, pitch) = take_mouse(m, controller);
     if (yaw == 0 && pitch == 0) return;
     const std::uint32_t rotation = m.load32(camera + 11060u) + 448u, pawn = m.load32(camera + 11068u) + 448u;
     const auto word = [&](std::uint32_t a) { return static_cast<std::int32_t>(m.load32(a)); };

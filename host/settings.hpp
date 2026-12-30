@@ -1,5 +1,6 @@
 // PC settings, and the settings screen that takes the place of Credits in the game's main menu.
 #pragma once
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -32,5 +33,14 @@ void mouse_turn_camera(psprecomp::GuestMemory &memory, std::uint32_t camera, boo
 // The frame rate counter: calls fill(x, y, w, h, rgb) in window pixels, y from the top. `frames`: shown by the game so far
 void draw_fps_counter(int window_height, std::uint64_t frames, const std::function<void(int, int, int, int, std::uint32_t)> &fill);
 
+// Matches between two copies: both go through the same frames with the same input, which the game applies two
+// frames late. The mouse has to do the same, so its turns travel with the buttons.
+struct MouseTurn { std::uint32_t frame = 0xFFFFFFFFu; std::int32_t yaw = 0, pitch = 0; };
+using MouseTurns = std::array<MouseTurn, 8>;
+void match_own_turn(psprecomp::GuestMemory &memory, std::uint32_t frame, std::uint32_t controller);   // when the game sends its buttons
+void match_other_turn(std::uint32_t frame, std::uint32_t controller);                                  // when it reads the other's
+MouseTurns match_turns();                                                                              // the last own ones, to send
+void match_received(const MouseTurns &turns);
+void match_over();
 bool mouse_camera_in_use();                                  // call once per picture: the game turned its camera just now
 }
