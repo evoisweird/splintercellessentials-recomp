@@ -7,6 +7,20 @@ The PSP game translated ahead of time from its MIPS code to C++ and run natively
 (1,812,267,008 bytes). Don't publish `game/`, `generated*/` or `analysis/`: they are, or are made
 from, the game.
 
+## What this adds
+
+Compared with the game on a PSP:
+
+- **Sharper picture:** drawn by the graphics card at up to 8 times the PSP's resolution.
+- **Ultrawide:** 21:9 and 32:9 show more of the scene at the sides. Menus, HUD and videos stay 16:9 in the middle.
+- **Higher frame rates:** 30, 60, 120, 144 or unlimited, at the same game speed, with an optional frame rate counter.
+- **Modern camera controls:** mouse, right stick, trackpad or gyro, and you can walk while you look around.
+- **Controllers:** Xbox, PlayStation and the 2026 Steam Controller, which works without Steam.
+- **Matching button symbols:** they switch between keyboard, Xbox and PlayStation as you change what you play with.
+- **Multiplayer:** on one PC, over the home network or over the internet.
+- **Settings menu:** in the main menu, in place of Credits.
+- **Linux installer:** builds the game on your PC from your own copy.
+
 ## Install
 
 You need a 64-bit PC running Linux, a graphics card with OpenGL 4.5, and the North American version of the game
