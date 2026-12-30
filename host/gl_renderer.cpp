@@ -381,10 +381,78 @@ bool gl_same_contents(std::uint64_t key, std::uint64_t contents) {
     Texture &t = textures[key]; if (t.contents != contents) return false;
     t.list = list_number; return true;
 }
+// The PSP's button symbols, by the picture they are in (hash of its pixels) and their place there. The symbols of
+// what the player uses are drawn over them, see button_label().
+struct Symbol { std::uint64_t sheet; float x, y, w, h; Button button; KeyStyle style = KeyStyle::Cap; };
+constexpr std::uint64_t kSmallFont = 5904949801730377171u, kTextFont = 12709071318413116481u, kMenuFont = 6674031037712343741u, kLoading = 14431009904349751308u,
+    kHud = 16292504309624318897u, kMenus = 17581727393785652268u, kLocks = 4690141699732445853u;
+constexpr Symbol kSymbols[]{
+    {kSmallFont, 55, 79, 12, 11, Button::Cross}, {kSmallFont, 71, 79, 12, 11, Button::Triangle}, {kSmallFont, 86, 79, 11, 11, Button::Circle}, {kSmallFont, 100, 79, 12, 11, Button::Square},
+    {kTextFont, 27, 73, 17, 17, Button::Cross}, {kTextFont, 46, 73, 17, 17, Button::Triangle}, {kTextFont, 65, 73, 17, 17, Button::Circle}, {kTextFont, 84, 73, 17, 17, Button::Square},
+    {kMenuFont, 86, 57, 13, 13, Button::Cross}, {kMenuFont, 100, 57, 13, 13, Button::Triangle}, {kMenuFont, 114, 57, 13, 13, Button::Circle}, {kMenuFont, 128, 57, 13, 13, Button::Square},
+    {kLoading, 52, 9, 13, 13, Button::Cross},
+    {kHud, 1, 141, 15, 15, Button::Cross}, {kHud, 19, 141, 15, 15, Button::Triangle}, {kHud, 37, 141, 15, 15, Button::Circle}, {kHud, 55, 141, 15, 15, Button::Square}, {kHud, 178, 23, 16, 16, Button::R},
+    {kMenus, 1, 53, 24, 24, Button::Circle}, {kMenus, 27, 53, 24, 24, Button::Triangle}, {kMenus, 53, 53, 24, 24, Button::Cross}, {kMenus, 79, 53, 24, 24, Button::Square}, {kMenus, 105, 53, 24, 24, Button::Stick},     // the stick
+    {kMenus, 131, 53, 24, 24, Button::Triangle, KeyStyle::GreenCap}, {kMenus, 157, 53, 24, 24, Button::Cross, KeyStyle::GreenCap}, {kMenus, 183, 53, 24, 24, Button::Square, KeyStyle::GreenCap},
+    {kMenus, 239, 82, 17, 15, Button::L, KeyStyle::Letter}, {kMenus, 239, 97, 17, 15, Button::R, KeyStyle::Letter},
+    {kMenus, 50, 112, 27, 8, Button::Start, KeyStyle::Label}, {kMenus, 132, 112, 27, 8, Button::Start, KeyStyle::Label}, {kMenus, 172, 112, 30, 8, Button::Select, KeyStyle::Label},
+    {kLocks, 231, 43, 24, 24, Button::Circle}, {kLocks, 231, 69, 24, 24, Button::Triangle}, {kLocks, 231, 95, 24, 24, Button::Square}, {kLocks, 231, 121, 24, 24, Button::Cross}};
+constexpr float kSpaceWidth = 1.4f;
+struct Cell { float x, y, w, h, wider; };
+std::map<unsigned, std::uint64_t> sheets; std::vector<Cell> cells; unsigned key_texture; Input key_input; int key_scale, key_w, key_h; enum { Plain, Over, OverMoved } drawing = Plain;
+void note_sheet(unsigned id, std::uint64_t contents) {
+    if (std::any_of(std::begin(kSymbols), std::end(kSymbols), [&](const Symbol &s) { return s.sheet == contents; })) sheets[id] = contents; else sheets.erase(id);
+}
+void make_keys() {      // at the size of the picture, so they stay sharp
+    if (key_texture != 0u && key_scale == scale && key_input == input_in_use()) return;
+    if (key_texture) gl.DeleteTextures(1, &key_texture);
+    key_scale = scale; key_input = input_in_use(); key_w = 2048; key_h = 0; cells.clear(); int x = 1, y = 1, row = 0; std::vector<std::vector<std::uint8_t>> pictures;
+    for (const Symbol &s : kSymbols) {
+        const char *label = button_label(s.button); if (!label) label = "";
+        const float wider = std::strcmp(label, "SPACE") == 0 ? kSpaceWidth : 1.0f; const int w = static_cast<int>(std::lround(s.w * wider * static_cast<float>(scale))), h = static_cast<int>(std::lround(s.h * static_cast<float>(scale)));
+        if (x + w + 1 > key_w) { x = 1; y += row + 1; row = 0; }
+        cells.push_back({static_cast<float>(x), static_cast<float>(y), static_cast<float>(w), static_cast<float>(h), wider}); x += w + 1; row = std::max(row, h); key_h = y + row + 1;
+        pictures.push_back(key_picture(label, s.w * wider, s.h, static_cast<float>(scale), s.style));
+    }
+    key_texture = make_texture(GL_RGBA8, key_w, key_h);
+    for (std::size_t i = 0; i < cells.size(); ++i) gl.TextureSubImage2D(key_texture, 0, static_cast<int>(cells[i].x), static_cast<int>(cells[i].y), static_cast<int>(cells[i].w), static_cast<int>(cells[i].h), GL_RGBA, GL_UNSIGNED_BYTE, pictures[i].data());
+}
+void draw_keys(const GlState &g, const GlVertex *vertices, std::size_t count, bool moved) {
+    if (compare > 0 || !g.texture || g.from_surface || count % 6u != 0u) return;
+    const auto sheet = sheets.find(g.tex_id); if (sheet == sheets.end()) return;
+    static std::vector<GlVertex> out; out.clear();
+    for (std::size_t i = 0; i < count; i += 6u) {
+        const GlVertex *q = vertices + i, *a = q, *b = q;       // the corners with the lowest and highest texture position
+        for (std::size_t k = 1; k < 6u; ++k) { if (q[k].u + q[k].v < a->u + a->v) a = q + k; if (q[k].u + q[k].v > b->u + b->v) b = q + k; }
+        if (a->q != 1.0f || b->q != 1.0f || b->u - a->u < 1.0f || b->v - a->v < 1.0f) continue;
+        const float per_u = (b->x - a->x) / (b->u - a->u), per_v = (b->y - a->y) / (b->v - a->v);
+        for (std::size_t n = 0; n < std::size(kSymbols); ++n) {
+            const Symbol &s = kSymbols[n]; if (s.sheet != sheet->second || !button_label(s.button)) continue;
+            float u0 = std::max(a->u, s.x), u1 = std::min(b->u, s.x + s.w), v0 = std::max(a->v, s.y), v1 = std::min(b->v, s.y + s.h);
+            if (u1 - u0 < 1.5f || v1 - v0 < 1.5f) continue;
+            make_keys(); const Cell &c = cells[n];
+            if (u1 - u0 > s.w - 1.5f) { const float more = s.w * (c.wider - 1) / 2; u0 = s.x - more; u1 = s.x + s.w + more; }     // all of it: a wide key may stick out
+            const auto corner = [&](float u, float v) {
+                GlVertex p = *a; p.x = a->x + (u - a->u) * per_u; p.y = a->y + (v - a->v) * per_v;
+                p.u = c.x + (u - (s.x - s.w * (c.wider - 1) / 2)) / (s.w * c.wider) * c.w; p.v = c.y + (v - s.y) / s.h * c.h;
+                p.clamp[0] = c.x + 0.5f; p.clamp[1] = c.y + 0.5f; p.clamp[2] = c.x + c.w - 0.5f; p.clamp[3] = c.y + c.h - 0.5f; return p; };
+            const GlVertex p00 = corner(u0, v0), p10 = corner(u1, v0), p01 = corner(u0, v1), p11 = corner(u1, v1);
+            for (const GlVertex &p : {p00, p10, p11, p00, p11, p01}) out.push_back(p);
+        }
+    }
+    if (out.empty()) return;
+    GlState k = g; k.tex_id = key_texture; k.tex_width = static_cast<std::uint32_t>(key_w); k.tex_height = static_cast<std::uint32_t>(key_h); k.linear = k.clamp_u = k.clamp_v = true;
+    drawing = moved ? OverMoved : Over; gl_draw(k, out.data(), out.size()); drawing = Plain;
+}
 unsigned gl_store_texture(std::uint64_t key, std::uint64_t contents, std::uint32_t w, std::uint32_t h, const void *rgba) {
     Texture &t = textures[key];
     if (t.id == 0u) { t.id = make_texture(GL_RGBA8, static_cast<int>(w), static_cast<int>(h)); t.bytes = w * h * 4u; texture_bytes += t.bytes; }
     gl.TextureSubImage2D(t.id, 0, 0, 0, static_cast<int>(w), static_cast<int>(h), GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    if (static const char *const folder = std::getenv("SCE_GL_TEXTURES"); folder) {     // every texture the game uses, as PAM pictures
+        std::ofstream o(std::string(folder) + "/" + std::to_string(w) + "x" + std::to_string(h) + "_" + std::to_string(contents) + ".pam", std::ios::binary);
+        o << "P7\nWIDTH " << w << "\nHEIGHT " << h << "\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n"; o.write(static_cast<const char *>(rgba), static_cast<std::streamsize>(w) * h * 4);
+    }
+    note_sheet(t.id, contents);
     t.contents = contents; t.list = list_number; t.frame = frame_number; return t.id;
 }
 GlListScope::GlListScope(const psprecomp::GuestMemory &memory) {
@@ -427,7 +495,7 @@ void gl_draw(const GlState &g, const GlVertex *vertices, std::size_t count) {
     if (g.texture && !g.from_surface && g.tex_id == 0u) { tell("a texture could not be read"); return; }
     int tx = 0, ty = 0, sx = 0, sy = 0;
     Surface &target = target_surface(g, tx, ty);
-    const GlVertex *const moved = wide > 1.0f && target.screen ? fit_wide(g, vertices, count) : nullptr;
+    const GlVertex *const moved = drawing != Plain ? (drawing == OverMoved ? vertices : nullptr) : wide > 1.0f && target.screen ? fit_wide(g, vertices, count) : nullptr;
     if (step_state == 1) {
         step_check(); ++step_draw; char t[400]; const GlVertex &v = vertices[0], &e = vertices[count > 2 ? 2 : 0];
         std::snprintf(t, sizeof t, "#%d kind %d fb %x+%d fmt %u n %zu clear %d%d%d tex %d surf %d at %x fmt %u %ux%u lin %d fn %u a%d d%d blend %d %u/%u/%u fix %x %x at %d %u %u z %d%d%u scis %d,%d-%d,%d xy %.1f,%.1f-%.1f,%.1f uv %.1f,%.1f-%.1f,%.1f col %x clut %u&%x|%x",
@@ -492,6 +560,7 @@ void gl_draw(const GlState &g, const GlVertex *vertices, std::size_t count) {
         gl.Enable(GL_BLEND); gl.BlendEquation(equations[g.equation & 7u]); gl.BlendFuncSeparate(src(false), dst(false), src(true), dst(true));
     } else gl.Disable(GL_BLEND);
     gl.DrawArrays(GL_TRIANGLES, 0, static_cast<int>(count));
+    if (drawing == Plain) draw_keys(g, moved ? moved : vertices, count, moved != nullptr);
 }
 bool gl_present_surface(std::uint32_t address) {
     int x = 0, y = 0; Surface *s = (address & 0x0F000000u) == 0x04000000u ? find_surface(address, x, y) : nullptr;

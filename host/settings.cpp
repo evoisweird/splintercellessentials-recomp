@@ -1,4 +1,5 @@
 #include "settings.hpp"
+#include "gl_renderer.hpp"
 #include "psprecomp/guest_memory.hpp"
 #include <algorithm>
 #include <utility>
@@ -161,7 +162,7 @@ struct Canvas {
         return x;
     }
 };
-Font font; bool enabled, dirty = true; int row; std::uint32_t controller; unsigned pictures;
+Font font; bool have_font, enabled, dirty = true; int row; std::uint32_t controller; unsigned pictures;
 enum { Closed, Open, Leaving } state = Closed; int leaving; SettingsKeys last{true, true, true, true, true, true}; int held; bool typing; std::string typed;
 constexpr std::uint32_t kGuiController = 0xA577636Du, kCreditsPage = 0xA0BE4289u;   // hashed class names
 }
@@ -176,7 +177,7 @@ void apply_volume(void *samples, std::size_t bytes) {
     const int gain = v * v * 65536 / 10000; auto *p = static_cast<std::int16_t *>(samples);
     for (std::size_t i = 0; i < bytes / 2u; ++i) p[i] = static_cast<std::int16_t>(p[i] * gain / 65536);
 }
-void settings_enable(std::filesystem::path file) { enabled = font.open(file); if (!enabled) std::cerr << "[settings] no menu font at " << file.string() << "\n"; }
+void settings_enable(std::filesystem::path file, bool menu) { have_font = font.open(file); enabled = have_font && menu; if (!have_font) std::cerr << "[settings] no menu font at " << file.string() << "\n"; }
 bool settings_visible() { return state != Closed; }
 void settings_watch(const psprecomp::GuestMemory &m) {
     static Beat beat; if (!enabled || !beat()) return;
@@ -232,6 +233,22 @@ SettingsChange settings_input(const SettingsKeys &k, bool can_scale) {
     }
     last = k; return change;
 }
+namespace { Input input = [] { const char *t = std::getenv("SCE_INPUT"); return t && *t >= '0' && *t <= '5' ? static_cast<Input>(*t - '0') : Input::Keyboard; }(); }
+Input input_in_use() { return input; }
+bool input_known() { return std::getenv("SCE_INPUT") != nullptr; }
+void input_in_use(Input now) {        // kept when the program restarts itself for a mission or a match
+    if (now != input) dirty = true;
+    const char text[2]{static_cast<char>('0' + static_cast<int>(now)), 0}; if (now != input || !input_known()) setenv("SCE_INPUT", text, 1);
+    input = now;
+}
+const char *button_label(Button button) {
+    static constexpr const char *labels[6][9]{      // Cross, Circle, Square, Triangle, L, R, Start, Select, Stick
+        {"SPACE", "C", "E", "R", "Q", "F", "ENTER", "TAB", "WASD"},
+        {"A", "B", "X", "Y", "LB", "RB", nullptr, "BACK", nullptr}, {"A", "B", "X", "Y", "LB", "RB", "MENU", "VIEW", nullptr},
+        {nullptr, nullptr, nullptr, nullptr, "L1", "R1", nullptr, nullptr, nullptr}, {nullptr, nullptr, nullptr, nullptr, "L1", "R1", "OPTIONS", "SHARE", nullptr},
+        {nullptr, nullptr, nullptr, nullptr, "L1", "R1", "OPTIONS", "CREATE", nullptr}};
+    return labels[static_cast<int>(input)][static_cast<int>(button)];
+}
 const std::vector<std::uint8_t> &settings_picture(int w, int h, bool can_scale) {
     static Canvas c; const Settings &s = settings();
     const auto upper = [](std::string t) { for (char &l : t) l = static_cast<char>(std::toupper(static_cast<unsigned char>(l))); return t; };
@@ -275,6 +292,12 @@ const std::vector<std::uint8_t> &settings_picture(int w, int h, bool can_scale) 
         }
     }
     const auto button = [&](float x, bool cross, const char *label) {
+        if (const char *name = button_label(cross ? Button::Cross : Button::Circle)) {
+            const bool wide = input == Input::Keyboard && cross; const float kw = wide ? 34 : 24; const auto key = key_picture(name, kw, 24, c.s, KeyStyle::Cap); const int n = static_cast<int>(std::lround(kw * c.s));
+            const int left = static_cast<int>((x - kw / 2 - (wide ? 5 : 0)) * c.s + c.ox), top = static_cast<int>(240 * c.s);
+            for (std::size_t i = 0; i < key.size() / 4u; ++i) c.blend(left + static_cast<int>(i) % n, top + static_cast<int>(i) / n, {key[i * 4], key[i * 4 + 1], key[i * 4 + 2]}, static_cast<float>(key[i * 4 + 3]) / 255);
+            c.text(font, label, x + 21, 256, 10.5f, bright); return;
+        }
         std::vector<Canvas::Line> ring; for (const float r : {8.0f, 6.8f}) for (int i = 0; i < 40; ++i) { float a = static_cast<float>(i) * 0.15708f, b = a + 0.15708f; if (r < 7) std::swap(a, b); ring.push_back({x + r * std::cos(a), 252 + r * std::sin(a), x + r * std::cos(b), 252 + r * std::sin(b)}); }
         c.fill(ring, line);
         if (cross) for (const float d : {-1.0f, 1.0f}) c.fill({{x - 4, 252 - d * 3, x - 3, 252 - d * 4}, {x - 3, 252 - d * 4, x + 4, 252 + d * 3}, {x + 4, 252 + d * 3, x + 3, 252 + d * 4}, {x + 3, 252 + d * 4, x - 4, 252 - d * 3}}, bright);
@@ -285,13 +308,77 @@ const std::vector<std::uint8_t> &settings_picture(int w, int h, bool can_scale) 
     else { button(31, false, "BACK"); button(374, true, "SELECT"); }
     return c.px;
 }
+namespace {
+using Wording = std::pair<const char *, const char *>;
+// Buttons the texts mention by name. No entry gets longer: the file must keep its size on the disc.
+constexpr Wording kKeyNames[]{
+    {"Hold down \xA4 and use the analog stick to rotate the camera", "Move the mouse to rotate the camera"},
+    {"slowly rotate the analog stick to around the outer edge of its range", "slowly go around with the WASD keys, one after the other,"},
+    {"Slowly rotate the analog stick around the outer edge of its range", "Slowly go around with the WASD keys, one after the other,"},
+    {"move the analog stick very gently", "tap the WASD keys very gently"},
+    {"the left analog stick or the directional button", "the WASD keys or the arrow keys"},
+    {"left analog stick", "WASD keys"}, {"the analog stick", "the WASD keys"}, {"the left button", "the left arrow"}, {"the right button", "the right arrow"}, {"the up button", "the up arrow"},
+    {"the down button", "the down arrow"}, {"up and down buttons", "up and down arrows"}, {"the R button", "the F key"}, {"the L button", "the Q key"},
+    {"Press start button", "Press Enter"}, {"Press START button", "Press ENTER"}, {"\xA4 buttons to rotate", "\xA4 keys to rotate"}};
+constexpr Wording kPadNames[]{
+    {"Hold down \xA4 and use the analog stick to rotate the camera", "Use the right stick to rotate the camera"},
+    {"left analog stick or the directional button", "left stick or the D-pad"}, {"left analog stick", "left stick"}, {"analog stick", "left stick"},
+    {"the up and down buttons", "up and down on the D-pad"}, {"the left button", "D-pad left"}, {"the right button", "D-pad right"}, {"the up button", "D-pad up"}, {"the down button", "D-pad down"}};
+}
+std::vector<std::uint8_t> key_picture(const char *label, float w, float h, float scale, KeyStyle style) {
+    Canvas c, shape; for (Canvas *k : {&c, &shape}) { k->s = scale; k->w = static_cast<int>(std::lround(w * scale)); k->h = static_cast<int>(std::lround(h * scale)); k->px.assign(static_cast<std::size_t>(k->w) * k->h * 4u, 0u); }
+    const auto cap = [&](float in, float bottom) {      // a rectangle with round corners
+        std::vector<Canvas::Line> lines; const float r = h * 0.2f - in * 0.5f; float px = 0, py = 0; bool first = true;
+        const float cx[4]{w - in - r, in + r, in + r, w - in - r}, cy[4]{h - bottom - r, h - bottom - r, in + r, in + r};
+        for (int i = 0; i <= 36; ++i) { const int q = i / 9 % 4, k = i % 9; const float t = (static_cast<float>(q) + static_cast<float>(k) / 8) * 1.570796f, x = cx[q] + r * std::cos(t), y = cy[q] + r * std::sin(t);
+            if (!first) lines.push_back({px, py, x, y}); first = false; px = x; py = y; }
+        return lines;
+    };
+    if (style <= KeyStyle::GreenCap && label[1] == 0 && input != Input::Keyboard) {     // A, B, X, Y
+        const auto disc = [&](float r) { std::vector<Canvas::Line> l; for (int i = 0; i < 48; ++i) { const float a = static_cast<float>(i) * 0.1308997f, b = a + 0.1308997f; l.push_back({w / 2 + r * std::cos(a), h / 2 + r * std::sin(a), w / 2 + r * std::cos(b), h / 2 + r * std::sin(b)}); } return l; };
+        const Color ink = *label == 'A' ? Color{128, 214, 84} : *label == 'B' ? Color{246, 88, 76} : *label == 'X' ? Color{92, 164, 250} : Color{250, 204, 62};
+        const float r = std::min(w, h) / 2, size = h * 0.74f, width = have_font ? c.text(font, label, 0, 0, size, ink, 1, true) : 0;
+        c.box(0, 0, w, h, style == KeyStyle::GreenCap ? Color{96, 190, 108} : Color{150, 158, 150}); shape.fill(disc(r), {255, 255, 255}); c.fill(disc(r - std::max(1 / scale, h * 0.06f)), {14, 17, 15});
+        if (have_font) c.text(font, label, (w - width) / 2, h / 2 + size * 0.36f, size, ink);
+        for (std::size_t i = 0; i < c.px.size(); i += 4u) c.px[i + 3u] = shape.px[i];
+        return c.px;
+    }
+    const bool is_cap = style == KeyStyle::Cap || style == KeyStyle::GreenCap; const float t = std::max(1 / scale, h * 0.06f);
+    const Color ink = style == KeyStyle::Letter ? Color{120, 124, 120} : Color{226, 232, 226}, back = style == KeyStyle::Letter ? Color{225, 228, 225} : is_cap ? Color{20, 24, 21} : Color{0, 0, 0};
+    c.box(0, 0, w, h, is_cap ? (style == KeyStyle::GreenCap ? Color{96, 190, 108} : Color{168, 176, 168}) : back);
+    if (is_cap) { shape.fill(cap(0, 0), {255, 255, 255}); c.fill(cap(t, t * 2), back); } else shape.box(0, 0, w, h, {255, 255, 255});
+    const float middle = is_cap ? (h - t) / 2 : h / 2, room = w - (is_cap ? t * 2 + h * 0.09f : 1), wanted = is_cap ? h * 0.72f : h * 0.95f;
+    if (std::strcmp(label, "SPACE") == 0 && w * scale < 40) {      // too small to read: the space bar's sign
+        const float x0 = w * 0.24f, x1 = w * 0.76f, y = middle + h * 0.16f, b = std::max(1 / scale, h * 0.09f);
+        c.box(x0, y - b, x1 - x0, b, ink); c.box(x0, y - h * 0.24f, b, h * 0.24f, ink); c.box(x1 - b, y - h * 0.24f, b, h * 0.24f, ink);
+    } else if (std::strcmp(label, "WASD") == 0 && have_font) {      // as the keys lie
+        const float size = h * 0.46f, a = c.text(font, "ASD", 0, 0, size, ink, 1, true), b = c.text(font, "W", 0, 0, size, ink, 1, true);
+        c.text(font, "W", (w - b) / 2, middle - h * 0.04f, size, ink); c.text(font, "ASD", (w - a) / 2, middle + h * 0.36f, size, ink);
+    } else if (have_font) {
+        const float width = c.text(font, label, 0, 0, wanted, ink, 1, true), size = wanted * std::min(1.0f, room / width);
+        c.text(font, label, (w - width * size / wanted) / 2, middle + size * 0.36f, size, ink);
+    }
+    for (std::size_t i = 0; i < c.px.size(); i += 4u) c.px[i + 3u] = shape.px[i];
+    return c.px;
+}
 std::filesystem::path settings_text_file(const std::filesystem::path &file, bool &temporary) {
-    temporary = false; if (!enabled || file.filename() != "HUD.INT") return file;
-    std::ifstream in(file, std::ios::binary); std::string t(std::istreambuf_iterator<char>(in), {});
+    const std::string name = file.filename().string(); const bool hud = name == "HUD.INT";
+    temporary = false; if (!have_font || !(hud || (name.starts_with("P_") && name.ends_with(".INT"))) || file.parent_path().filename() != "ENGLISH") return file;
+    std::ifstream in(file, std::ios::binary); std::string t(std::istreambuf_iterator<char>(in), {}); const std::string before = t;
     // One letter longer, so a line end two lines further down gives up its spare byte: the size on the disc must stay.
-    const std::string from = "\r\nCREDIT=CREDITS\r\n"; const auto at = t.find(from); if (at == std::string::npos) return file;
-    const auto spare = t.find("\r\n\r\n\r\n", at + from.size()); if (spare == std::string::npos || spare > at + 200u) return file;
-    t.erase(spare + 4u, 1u); t.replace(at, from.size(), "\r\nCREDIT=SETTINGS\r\n");
+    const std::string from = "\r\nCREDIT=CREDITS\r\n";
+    if (const auto at = hud && enabled ? t.find(from) : std::string::npos; at != std::string::npos)
+        if (const auto spare = t.find("\r\n\r\n\r\n", at + from.size()); spare != std::string::npos && spare <= at + 200u) { t.erase(spare + 4u, 1u); t.replace(at, from.size(), "\r\nCREDIT=SETTINGS\r\n"); }
+    const auto reword = [&](const std::string &button, const std::string &key) { for (std::size_t at = 0; (at = t.find(button, at)) != std::string::npos; at += key.size()) t.replace(at, button.size(), key); };
+    if (gl_active() && input == Input::Keyboard) for (const auto &[button, key] : kKeyNames) reword(button, key);
+    else if (gl_active()) {
+        for (const auto &[button, key] : kPadNames) reword(button, key);
+        reword("the R button", button_label(Button::R)); reword("the L button", button_label(Button::L));
+        const std::string start = button_label(Button::Start) ? button_label(Button::Start) : "START"; reword("Press start button", "Press " + start); reword("Press START button", "Press " + start);
+    }
+    while (t.size() + 2u <= before.size()) t += "\r\n";
+    if (t.size() < before.size()) t += '\n';
+    if (t == before || t.size() != before.size()) return file;
     const auto copy = std::filesystem::temp_directory_path() / ("splintercell-" + std::to_string(getpid()) + ".txt");
     std::ofstream out(copy, std::ios::binary | std::ios::trunc); out << t; out.close(); if (!out) return file;
     temporary = true; return copy;

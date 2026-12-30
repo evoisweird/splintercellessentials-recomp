@@ -396,8 +396,8 @@ int main(int argc, char **argv) {
         runtime.register_function(0x089D906Cu, &net_send, "ENode::SendPadInfo"); runtime.register_function(0x089D8B3Cu, &net_read, "ENode::ReadPadInfo");
 #endif
         const bool main_menu = kThisIsMenu && (line.rfind("S_0_0", 0) == 0 || line.rfind("s_0_0", 0) == 0);   // the menu program also runs the bonus missions
-        if (main_menu) vcs::settings_enable(root / "PSP_GAME/USRDIR/SYSTEM/BIOST___.TTF");
-        else { runtime.register_function(kTurnForSam, &turn_for_sam, "mouse camera"); runtime.register_function(kTurnForOther, &turn_for_other, "mouse camera"); }
+        vcs::settings_enable(root / "PSP_GAME/USRDIR/SYSTEM/BIOST___.TTF", main_menu);
+        if (!main_menu) { runtime.register_function(kTurnForSam, &turn_for_sam, "mouse camera"); runtime.register_function(kTurnForOther, &turn_for_other, "mouse camera"); }
         if (std::getenv("SCE_CHECK_ABI")) {
             psprecomp::set_runtime_pre_chained_call_hook(&abi_pre);
             psprecomp::set_runtime_post_chained_call_hook(&abi_post);

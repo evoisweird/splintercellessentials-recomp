@@ -11,11 +11,12 @@
 #include <cstdio>
 #include <iostream>
 #include <string>
+#include <vector>
 namespace vcs {
 std::uint64_t frames_shown;
 std::uint32_t (*scripted_buttons)();   // SCE_KEYS, set by vcs_profile.cpp
 namespace {
-SDL_Window *window; SDL_Renderer *renderer; SDL_Texture *texture; SDL_GameController *pad;
+SDL_Window *window; SDL_Renderer *renderer; SDL_Texture *texture; SDL_GameController *pad; std::vector<SDL_GameController *> pads;   // pad: the one used last
 std::uint32_t texture_w, texture_h; bool closed; HostInputState input;
 enum : std::uint32_t { Select = 1, Start = 8, Up = 0x10, Right = 0x20, Down = 0x40, Left = 0x80, L = 0x100, R = 0x200,
                        Triangle = 0x1000, Circle = 0x2000, Cross = 0x4000, Square = 0x8000 };
@@ -43,7 +44,34 @@ bool test_mouse() {
         SDL_Event e{}; e.type = SDL_MOUSEMOTION; e.motion.xrel = x; e.motion.yrel = y; SDL_PushEvent(&e); } }
     return true;
 }
+Input kind_of(SDL_GameController *c) {
+    switch (SDL_GameControllerGetType(c)) {
+    case SDL_CONTROLLER_TYPE_PS3: return Input::Ps3; case SDL_CONTROLLER_TYPE_PS4: return Input::Ps4; case SDL_CONTROLLER_TYPE_PS5: return Input::Ps5;
+    case SDL_CONTROLLER_TYPE_XBOX360: return Input::Xbox360; default: break; }
+    if (SDL_GameControllerGetVendor(c) == 0x054C) switch (SDL_GameControllerGetProduct(c)) {     // Sony, but SDL gives no kind
+        case 0x0268: return Input::Ps3; case 0x05C4: case 0x09CC: case 0x0BA0: return Input::Ps4; default: return Input::Ps5; }
+    return Input::Xbox;     // most others have A, B, X and Y as well
+}
+// SCE_FAKE_PADS=ps5:300,xbox:500,key:700: made-up controllers, each touched at that picture (tests)
+void fake_pads() {
+    static const char *const list = std::getenv("SCE_FAKE_PADS"); static int picture = 0; if (!list) return;
+    struct Kind { const char *name; unsigned vendor, product; int index = -1; }; static Kind kinds[]{{"ps3", 0x054C, 0x0268}, {"ps4", 0x054C, 0x09CC}, {"ps5", 0x054C, 0x0CE6}, {"x360", 0x045E, 0x028E}, {"xbox", 0x045E, 0x02EA}};
+    ++picture;
+    for (const char *p = list; p; p = std::strchr(p, ','), p = p ? p + 1 : p) {
+        char name[8] = ""; int at = 0; if (std::sscanf(p, "%7[^:]:%d", name, &at) != 2) continue;
+        if (std::strcmp(name, "key") == 0) { if (picture == at) { SDL_Event e{}; e.type = SDL_KEYDOWN; e.key.keysym.scancode = SDL_SCANCODE_F12; SDL_PushEvent(&e); } continue; }
+        for (Kind &k : kinds) if (std::strcmp(name, k.name) == 0) {
+            if (k.index < 0) {
+                SDL_VirtualJoystickDesc d{}; d.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION; d.type = SDL_JOYSTICK_TYPE_GAMECONTROLLER; d.naxes = SDL_CONTROLLER_AXIS_MAX; d.nbuttons = SDL_CONTROLLER_BUTTON_MAX;
+                d.vendor_id = static_cast<Uint16>(k.vendor); d.product_id = static_cast<Uint16>(k.product); d.name = k.name; k.index = SDL_JoystickAttachVirtualEx(&d); std::cerr << "[pad] fake " << k.name << (k.index < 0 ? " failed\n" : "\n"); if (k.index < 0) k.index = 0;
+            }
+            if (picture == at || picture == at + 3) for (SDL_GameController *c : pads) if (SDL_GameControllerGetVendor(c) == k.vendor && SDL_GameControllerGetProduct(c) == k.product)
+                SDL_JoystickSetVirtualButton(SDL_GameControllerGetJoystick(c), SDL_CONTROLLER_BUTTON_LEFTSTICK, picture == at);
+        }
+    }
+}
 void poll() {
+    fake_pads();
     static const bool testing = std::getenv("SCE_MOUSE") != nullptr; const bool camera = mouse_camera_in_use();
     if (!testing) hold_mouse(camera); else { static bool was = false; if (camera != was) std::cerr << "[mouse] " << ((was = camera) ? "turns the camera" : "free") << "\n"; test_mouse(); }
     // SCE_RESIZE=CALLS: tests a window size change after that many pictures
@@ -56,6 +84,10 @@ void poll() {
         static int calls = 0; if (++calls == 1) settings_type(std::string(t)); if (calls == 60) settings_type(TypingKey::Done); }
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
+        if (e.type == SDL_KEYDOWN) input_in_use(Input::Keyboard);
+        else if (e.type == SDL_CONTROLLERBUTTONDOWN || (e.type == SDL_CONTROLLERAXISMOTION && std::abs(static_cast<int>(e.caxis.value)) > 12000)) {
+            if (SDL_GameController *c = SDL_GameControllerFromInstanceID(e.type == SDL_CONTROLLERBUTTONDOWN ? e.cbutton.which : e.caxis.which)) { pad = c; input_in_use(kind_of(c)); }
+        }
         if (e.type == SDL_QUIT) closed = true;
         else if (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.scancode == SDL_SCANCODE_F11)
             { settings().full_screen = !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP); full_screen(settings().full_screen); save_settings(); }
@@ -68,8 +100,22 @@ void poll() {
             else if (e.key.keysym.sym == SDLK_v && (e.key.keysym.mod & KMOD_CTRL)) if (char *t = SDL_GetClipboardText()) { settings_type(std::string(t)); SDL_free(t); }
         }
         else if (e.type == SDL_MOUSEMOTION && camera && (testing || SDL_GetRelativeMouseMode())) mouse_moved(e.motion.xrel, e.motion.yrel);
-        else if (e.type == SDL_CONTROLLERDEVICEADDED && !pad) pad = SDL_GameControllerOpen(e.cdevice.which);
-        else if (e.type == SDL_CONTROLLERDEVICEREMOVED && pad && !SDL_GameControllerGetAttached(pad)) { SDL_GameControllerClose(pad); pad = nullptr; }
+        else if (e.type == SDL_CONTROLLERDEVICEADDED) {
+            SDL_GameController *c = SDL_GameControllerOpen(e.cdevice.which); if (!c) continue;
+            if (std::find(pads.begin(), pads.end(), c) != pads.end()) { SDL_GameControllerClose(c); continue; }       // told twice
+            pads.push_back(c); std::cerr << "[pad] " << (SDL_GameControllerName(c) ? SDL_GameControllerName(c) : "controller") << ", kind " << static_cast<int>(kind_of(c)) << "\n"; if (!pad) pad = c;
+            if (!input_known() && !std::getenv("SCE_PAD")) input_in_use(kind_of(c));
+        }
+        else if (e.type == SDL_CONTROLLERDEVICEREMOVED) {
+            if (const auto gone = std::find(pads.begin(), pads.end(), SDL_GameControllerFromInstanceID(e.cdevice.which)); gone != pads.end()) {
+                SDL_GameController *const c = *gone; pads.erase(gone); SDL_GameControllerClose(c); if (pad == c) pad = pads.empty() ? nullptr : pads.back(); }
+        }
+    }
+    // After a restart or when one is unplugged: symbols for a controller that is there.
+    static const bool steered = std::getenv("SCE_PAD") && !std::getenv("SCE_FAKE_PADS");
+    if (input_in_use() != Input::Keyboard && !steered && !(pad && kind_of(pad) == input_in_use())) {
+        for (SDL_GameController *c : pads) if (kind_of(c) == input_in_use()) pad = c;
+        input_in_use(pad ? kind_of(pad) : Input::Keyboard);
     }
     HostInputState s{}; float x = 0, y = 0, cx = 0, cy = 0;
     static const Uint8 none[SDL_NUM_SCANCODES]{}; const Uint8 *k = settings_typing() ? none : SDL_GetKeyboardState(nullptr);
@@ -190,5 +236,5 @@ std::uint32_t display_window_buttons() { return input.buttons; }
 void display_window_analog(std::uint8_t &x, std::uint8_t &y) { x = input.analog_x; y = input.analog_y; }
 HostInputState display_window_input() { return input; }
 bool display_window_close_requested() { return closed; }
-void display_window_shutdown() { gl_stop(); if (window) SDL_Quit(); window = nullptr; renderer = nullptr; texture = nullptr; pad = nullptr; }
+void display_window_shutdown() { gl_stop(); if (window) SDL_Quit(); window = nullptr; renderer = nullptr; texture = nullptr; pad = nullptr; pads.clear(); }
 }

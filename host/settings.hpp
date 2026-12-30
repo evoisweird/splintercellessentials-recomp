@@ -19,7 +19,7 @@ void apply_volume(void *samples, std::size_t bytes);   // 16-bit sound
 
 // The screen. The game opens its credits page; this covers it and leaves it again with Circle.
 void settings_watch(const psprecomp::GuestMemory &memory);   // once per picture, menu program only
-void settings_enable(std::filesystem::path font);
+void settings_enable(std::filesystem::path font, bool menu);  // menu: with the settings screen; otherwise only the font
 bool settings_visible();
 struct SettingsKeys { bool up, down, left, right, select, back; };
 struct SettingsChange { bool full_screen, size, aspect; };
@@ -32,6 +32,14 @@ std::uint32_t settings_guest_buttons();                      // what the game ge
 const std::vector<std::uint8_t> &settings_picture(int w, int h, bool can_scale);   // w: wider than 480:272 is fine
 // The game's English text with CREDITS renamed; other files come back unchanged. Remove the file after opening it if `temporary`.
 std::filesystem::path settings_text_file(const std::filesystem::path &file, bool &temporary);
+
+// What was used last. The game's button symbols follow it.
+enum class Input { Keyboard, Xbox360, Xbox, Ps3, Ps4, Ps5 };
+Input input_in_use(); void input_in_use(Input now); bool input_known();     // known: kept from before the program restarted itself
+enum class Button { Cross, Circle, Square, Triangle, L, R, Start, Select, Stick };
+const char *button_label(Button button);                     // on what is in use; null: the PSP's own symbol is right
+enum class KeyStyle { Cap, GreenCap, Letter, Label };        // caps with A, B, X or Y on an Xbox controller are round. Letter: grey on white; Label: text on black, for START and SELECT
+std::vector<std::uint8_t> key_picture(const char *label, float w, float h, float scale, KeyStyle style);   // RGBA; w and h in PSP pixels
 
 // Mouse camera (main.cpp hooks the game's camera functions)
 void mouse_moved(int dx, int dy);

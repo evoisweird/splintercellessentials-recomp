@@ -57,6 +57,17 @@ Keys are listed at the top of `play.sh`. The log is `logs/play.txt`.
 
 **Your save is `host/SAVEDATA/`.** It is not in this repository, so back it up separately.
 
+### Button symbols
+
+The symbols follow what you touched last: keys (Space, C, E, R, Q, F, WASD), an Xbox controller (A, B, X, Y, LB, RB) or a
+PlayStation controller (its own symbols, L1, R1). Several controllers can be connected; the one touched last plays.
+Controllers of other makes count as Xbox ones, and so does a PlayStation controller that Steam passes on as an Xbox one. The symbols
+change at once, the wording of instructions ("the WASD keys", "the left stick", English only) with the next mission or menu.
+
+They are drawn by the graphics card renderer: `kSymbols` in `host/gl_renderer.cpp` lists where the game's pictures have button
+symbols, `button_label` in `host/settings.cpp` what goes there, `kKeyNames` and `kPadNames` the wordings.
+`SCE_FAKE_PADS=ps5:300,xbox:400,key:500` simulates controllers for tests.
+
 ### Multiplayer
 
 Two players can play each other on two PCs in the same home network, or with two copies on one PC. Both need the same
