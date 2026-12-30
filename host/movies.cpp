@@ -1,6 +1,7 @@
 // The videos the disc plays through PSPMOVIEPLAYER.PRX: H.264 picture, one ATRAC3+ track per
 // language, and SubRip subtitles in NAME.SB0 ... SB4.
 #include "movies.hpp"
+#include "settings.hpp"
 #include "base/display_window.hpp"
 #include "base/vcs_media_decoder.hpp"
 #include <SDL.h>
@@ -86,6 +87,7 @@ bool play_movie(const std::filesystem::path &root, const std::string &name, unsi
     if (has_sdl_audio && !sound.empty()) {
         SDL_AudioSpec want{}; want.freq = 44100; want.format = AUDIO_S16SYS; want.channels = 2; want.samples = 1024;
         device = SDL_OpenAudioDevice(nullptr, 0, &want, nullptr, 0);
+        apply_volume(sound.data(), sound.size());
         if (device) SDL_QueueAudio(device, sound.data(), static_cast<Uint32>(sound.size()));
     }
     SwsContext *scale = sws_getContext(kW, kH, AV_PIX_FMT_RGBA, kOutW, kOutH, AV_PIX_FMT_RGBA, SWS_BICUBIC, nullptr, nullptr, nullptr);

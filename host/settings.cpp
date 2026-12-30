@@ -1,0 +1,289 @@
+#include "settings.hpp"
+#include "psprecomp/guest_memory.hpp"
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <map>
+#include <string>
+#include <unistd.h>
+namespace vcs {
+namespace {
+const char *const kFile = "host/settings.ini";
+void read(Settings &s) {
+    std::ifstream in(kFile); std::string line;
+    while (std::getline(in, line)) {
+        const auto at = line.find('='); if (at == std::string::npos) continue;
+        const std::string key = line.substr(0, at); const int v = std::atoi(line.c_str() + at + 1);
+        if (key == "MouseSensitivity") s.mouse = std::clamp(v, 1, 20);
+        else if (key == "InvertMouse") s.invert = v != 0;
+        else if (key == "FullScreen") s.full_screen = v != 0;
+        else if (key == "Resolution") s.scale = std::clamp(v, 0, 8);
+        else if (key == "Volume") s.volume = std::clamp(v, 0, 100);
+    }
+}
+// A small TrueType reader: enough for the menu font on the disc (simple and composite outlines, no hinting).
+struct Font {
+    struct Point { float x, y; bool on; };
+    std::vector<std::uint8_t> d; std::uint32_t glyf{}, loca{}, cmap{}, hmtx{}; int units = 1000, long_loca = 0, metrics = 0, glyphs = 0;
+    unsigned u8(std::size_t a) const { return a < d.size() ? d[a] : 0u; }
+    unsigned u16(std::size_t a) const { return u8(a) << 8 | u8(a + 1); }
+    int s16(std::size_t a) const { return static_cast<std::int16_t>(u16(a)); }
+    std::uint32_t u32(std::size_t a) const { return u16(a) << 16 | u16(a + 2); }
+    bool open(const std::filesystem::path &file) {
+        std::ifstream in(file, std::ios::binary); d.assign(std::istreambuf_iterator<char>(in), {});
+        std::uint32_t head = 0, hhea = 0, maxp = 0;
+        for (unsigned i = 0, n = u16(4); i < n; ++i) {
+            const std::size_t t = 12u + i * 16u; if (t + 16u > d.size()) break;
+            const std::string tag(reinterpret_cast<const char *>(&d[t]), 4); const auto at = u32(t + 8);
+            if (tag == "glyf") glyf = at; else if (tag == "loca") loca = at; else if (tag == "cmap") cmap = at; else if (tag == "hmtx") hmtx = at;
+            else if (tag == "head") head = at; else if (tag == "hhea") hhea = at; else if (tag == "maxp") maxp = at;
+        }
+        if (!glyf || !loca || !cmap || !hmtx || !head || !hhea || !maxp) return false;
+        units = std::max(1u, u16(head + 18)); long_loca = s16(head + 50); metrics = std::max(1u, u16(hhea + 34)); glyphs = static_cast<int>(u16(maxp + 4)); return true;
+    }
+    int glyph(unsigned c) const {
+        for (unsigned i = 0, n = u16(cmap + 2); i < n; ++i) {
+            const std::uint32_t t = cmap + u32(cmap + 8 + i * 8);
+            if (u16(t) == 0u && c < 256u && u8(t + 6 + c)) return static_cast<int>(u8(t + 6 + c));
+            if (u16(t) != 4u) continue;
+            const unsigned segments = u16(t + 6) / 2;
+            for (const unsigned code : {c, 0xF000u + c}) for (unsigned s = 0; s < segments; ++s) {
+                if (code > u16(t + 14 + s * 2)) continue;
+                const unsigned from = u16(t + 16 + (segments + s) * 2), delta = u16(t + 16 + (segments * 2 + s) * 2);
+                const std::size_t r = t + 16 + (segments * 3 + s) * 2;
+                if (code >= from) { const unsigned g = u16(r) == 0u ? code + delta : u16(r + u16(r) + (code - from) * 2); if (g & 0xFFFFu) return static_cast<int>((u16(r) ? g + delta : g) & 0xFFFFu); }
+                break;
+            }
+        }
+        return 0;
+    }
+    float advance(int g) const { return static_cast<float>(u16(hmtx + std::min(g, metrics - 1) * 4)) / static_cast<float>(units); }
+    void outline(int g, std::vector<std::vector<Point>> &out, float dx = 0, float dy = 0, int depth = 0) const {
+        if (g < 0 || g >= glyphs || depth > 4) return;
+        const auto where = [&](int i) { return long_loca ? u32(loca + i * 4) : u16(loca + i * 2) * 2u; };
+        if (where(g) == where(g + 1)) return;
+        std::size_t p = glyf + where(g); const int contours = s16(p); p += 10;
+        if (contours < 0) {
+            for (unsigned flags = 0x20; flags & 0x20u;) {
+                flags = u16(p); const int part = static_cast<int>(u16(p + 2)); p += 4; float x, y;
+                if (flags & 1u) { x = static_cast<float>(s16(p)); y = static_cast<float>(s16(p + 2)); p += 4; }
+                else { x = static_cast<std::int8_t>(u8(p)); y = static_cast<std::int8_t>(u8(p + 1)); p += 2; }
+                p += flags & 8u ? 2 : flags & 0x40u ? 4 : flags & 0x80u ? 8 : 0;
+                outline(part, out, dx + x, dy + y, depth + 1);
+            }
+            return;
+        }
+        std::vector<unsigned> ends; for (int i = 0; i < contours; ++i, p += 2) ends.push_back(u16(p));
+        const std::size_t count = ends.empty() ? 0u : ends.back() + 1u; p += 2u + u16(p);
+        std::vector<std::uint8_t> flags; while (flags.size() < count && p < d.size()) { const auto f = d[p++]; flags.push_back(f); if (f & 8u) for (unsigned r = u8(p++); r-- > 0u && flags.size() < count;) flags.push_back(f); }
+        if (flags.size() < count) return;
+        std::vector<Point> points(count); int v = 0;
+        for (std::size_t i = 0; i < count; ++i) { if (flags[i] & 2u) { v += flags[i] & 16u ? static_cast<int>(u8(p)) : -static_cast<int>(u8(p)); ++p; } else if (!(flags[i] & 16u)) { v += s16(p); p += 2; } points[i].x = static_cast<float>(v) + dx; points[i].on = flags[i] & 1u; }
+        v = 0;
+        for (std::size_t i = 0; i < count; ++i) { if (flags[i] & 4u) { v += flags[i] & 32u ? static_cast<int>(u8(p)) : -static_cast<int>(u8(p)); ++p; } else if (!(flags[i] & 32u)) { v += s16(p); p += 2; } points[i].y = static_cast<float>(v) + dy; }
+        std::size_t first = 0; for (const unsigned e : ends) { out.emplace_back(points.begin() + static_cast<std::ptrdiff_t>(first), points.begin() + e + 1); first = e + 1u; }
+    }
+};
+struct Color { int r, g, b; };
+struct Canvas {
+    int w = 0, h = 0; float s = 1; std::vector<std::uint8_t> px;
+    void blend(int x, int y, Color c, float a) { if (x < 0 || y < 0 || x >= w || y >= h || a <= 0) return; auto *p = &px[(static_cast<std::size_t>(y) * w + x) * 4u]; a = std::min(a, 1.0f);
+        const int v[3]{c.r, c.g, c.b}; for (int i = 0; i < 3; ++i) p[i] = static_cast<std::uint8_t>(std::lround(p[i] + (v[i] - p[i]) * a)); }
+    // Positions are PSP pixels (480x272) everywhere below.
+    void box(float x, float y, float bw, float bh, Color c, float a = 1) {
+        const float x0 = x * s, y0 = y * s, x1 = (x + bw) * s, y1 = (y + bh) * s;
+        for (int j = static_cast<int>(y0); j < y1; ++j) for (int i = static_cast<int>(x0); i < x1; ++i)
+            blend(i, j, c, a * (std::min<float>(x1, i + 1) - std::max<float>(x0, i)) * (std::min<float>(y1, j + 1) - std::max<float>(y0, j)));
+    }
+    void frame(float x, float y, float bw, float bh, Color c, float a = 1) { box(x, y, bw, 1, c, a); box(x, y + bh - 1, bw, 1, c, a); box(x, y + 1, 1, bh - 2, c, a); box(x + bw - 1, y + 1, 1, bh - 2, c, a); }
+    // Fills closed outlines given in PSP pixels, non-zero winding, 5 lines per pixel with exact sideways coverage.
+    using Line = std::array<float, 4>;
+    void fill(const std::vector<Line> &lines, Color c, float a = 1) {
+        if (lines.empty()) return;
+        float lo = 1e9f, hi = -1e9f, left = 1e9f, right = -1e9f; for (const auto &l : lines) { lo = std::min({lo, l[1], l[3]}); hi = std::max({hi, l[1], l[3]}); left = std::min({left, l[0], l[2]}); right = std::max({right, l[0], l[2]}); }
+        const int x0 = std::max(0, static_cast<int>(left * s)), x1 = std::min(w, static_cast<int>(right * s) + 2); if (x1 <= x0) return;
+        std::vector<float> cover(static_cast<std::size_t>(x1 - x0)); std::vector<std::pair<float, int>> hits; constexpr int kSub = 5;
+        for (int y = std::max(0, static_cast<int>(lo * s)); y < h && y <= hi * s; ++y) {
+            std::fill(cover.begin(), cover.end(), 0.0f);
+            for (int k = 0; k < kSub; ++k) {
+                const float at = (static_cast<float>(y) + (static_cast<float>(k) + 0.5f) / kSub) / s; hits.clear();
+                for (const auto &l : lines) if ((l[1] <= at) != (l[3] <= at)) hits.emplace_back((l[0] + (l[2] - l[0]) * (at - l[1]) / (l[3] - l[1])) * s, l[3] > l[1] ? 1 : -1);
+                std::sort(hits.begin(), hits.end()); int wind = 0;
+                for (std::size_t i = 0; i + 1 < hits.size(); ++i) { wind += hits[i].second; if (wind == 0) continue;
+                    const float f = std::max(hits[i].first, static_cast<float>(x0)), t = std::min(hits[i + 1].first, static_cast<float>(x1));
+                    for (int x = static_cast<int>(f); x < t; ++x) cover[static_cast<std::size_t>(x - x0)] += (std::min<float>(t, x + 1) - std::max<float>(f, x)) / kSub; }
+            }
+            for (int x = x0; x < x1; ++x) blend(x, y, c, cover[static_cast<std::size_t>(x - x0)] * a);
+        }
+    }
+    float text(const Font &f, const std::string &t, float x, float y, float size, Color c, float a = 1, bool measure = false) {   // y: baseline
+        std::vector<Line> lines; const float k = size / static_cast<float>(f.units);
+        for (const char ch : t) {
+            const int g = f.glyph(static_cast<unsigned char>(ch)); std::vector<std::vector<Font::Point>> parts; if (!measure) f.outline(g, parts);
+            for (const auto &p : parts) {
+                const std::size_t n = p.size(); if (n < 2u) continue;
+                const auto mid = [](Font::Point u, Font::Point v) { return Font::Point{(u.x + v.x) / 2, (u.y + v.y) / 2, true}; };
+                Font::Point from = p[0].on ? p[0] : p[n - 1].on ? p[n - 1] : mid(p[0], p[n - 1]);
+                const auto line = [&](Font::Point to) { lines.push_back({x + from.x * k, y - from.y * k, x + to.x * k, y - to.y * k}); from = to; };
+                const Font::Point begin = from;
+                for (std::size_t i = p[0].on ? 1u : 0u; i < n; ++i) {
+                    if (p[i].on) { line(p[i]); continue; }
+                    const Font::Point next = i + 1u < n ? p[i + 1u] : begin, end = next.on ? next : mid(p[i], next), start = from;
+                    for (int q = 1; q <= 6; ++q) { const float u = static_cast<float>(q) / 6; line({(1 - u) * (1 - u) * start.x + 2 * u * (1 - u) * p[i].x + u * u * end.x, (1 - u) * (1 - u) * start.y + 2 * u * (1 - u) * p[i].y + u * u * end.y, true}); }
+                }
+                line(begin);
+            }
+            x += f.advance(g) * size;
+        }
+        if (!measure) fill(lines, c, a);
+        return x;
+    }
+};
+Font font; bool enabled, dirty = true; int row; std::uint32_t controller; unsigned pictures;
+enum { Closed, Open, Leaving } state = Closed; int leaving; SettingsKeys last{true, true, true, true, true, true}; int held;
+constexpr std::uint32_t kGuiController = 0xA577636Du, kCreditsPage = 0xA0BE4289u;   // hashed class names
+}
+Settings &settings() { static Settings s; static const bool once = (read(s), true); (void)once; return s; }
+void save_settings() {
+    const Settings &s = settings(); std::ofstream o(kFile, std::ios::trunc);
+    o << "[Settings]\nMouseSensitivity=" << s.mouse << "\nInvertMouse=" << s.invert << "\nFullScreen=" << s.full_screen << "\nResolution=" << s.scale << "\nVolume=" << s.volume << "\n";
+    if (!o) std::cerr << "[settings] cannot write " << kFile << "\n";
+}
+void apply_volume(void *samples, std::size_t bytes) {
+    const int v = settings().volume; if (v >= 100) return;
+    const int gain = v * v * 65536 / 10000; auto *p = static_cast<std::int16_t *>(samples);
+    for (std::size_t i = 0; i < bytes / 2u; ++i) p[i] = static_cast<std::int16_t>(p[i] * gain / 65536);
+}
+void settings_enable(std::filesystem::path file) { enabled = font.open(file); if (!enabled) std::cerr << "[settings] no menu font at " << file.string() << "\n"; }
+bool settings_visible() { return state != Closed; }
+void settings_watch(const psprecomp::GuestMemory &m) {
+    if (!enabled) return;
+    const auto word = [&](std::uint32_t a) { return (a & 3u) == 0u && a >= 0x08800000u && a < 0x0A000000u ? m.load32(a) : 0u; };
+    const auto class_name = [&](std::uint32_t object) { return word(word(object + 0x24u) + 0x20u); };
+    ++pictures;
+    if (controller == 0u || class_name(controller) != kGuiController) {
+        controller = 0u; if (pictures % 30u != 0u) return;
+        for (std::uint32_t a = 0x08B00000u; a < 0x09800000u; a += 4u) if (class_name(a) == kGuiController && word(a) == 0x08B4CE08u) { controller = a; break; }
+        if (controller == 0u) return;
+    }
+    const bool credits = class_name(word(controller + 0x64u)) == kCreditsPage;   // +0x64: the page on top
+    if (state == Closed && credits) { state = Open; row = 0; dirty = true; last = {true, true, true, true, true, true}; }
+    if (state == Leaving) leaving = credits ? std::max(1, leaving + 1) : std::min(0, leaving - 1);
+}
+std::uint32_t settings_guest_buttons() { return state == Leaving && leaving > 0 && leaving % 30 < 6 ? 0x2000u : 0u; }   // Circle: back
+SettingsChange settings_input(const SettingsKeys &k, bool can_scale) {
+    SettingsChange change{}; Settings &s = settings(); const bool any = k.up || k.down || k.left || k.right || k.select || k.back;
+    if (state == Leaving && leaving < -8 && !any) state = Closed;
+    held = k.left || k.right ? held + 1 : 0;
+    const bool repeat = held > 8 && held % 2 == 0 && (row == 0 || row == 4);
+    const auto hit = [&](bool SettingsKeys::*b) { return k.*b && !(last.*b); };
+    if (state == Open) {
+        const int step = (hit(&SettingsKeys::right) || (repeat && k.right)) - (hit(&SettingsKeys::left) || (repeat && k.left)); const bool select = hit(&SettingsKeys::select);
+        for (const int d : {hit(&SettingsKeys::down) ? 1 : 0, hit(&SettingsKeys::up) ? 5 : 0}) if (d) { row = (row + d) % 6; if (row == 3 && !can_scale) row = (row + d) % 6; dirty = true; }
+        if (step || select) {
+            dirty = true;
+            if (row == 0) s.mouse = std::clamp(s.mouse + step, 1, 20);
+            else if (row == 1) s.invert = !s.invert;
+            else if (row == 2) { s.full_screen = !s.full_screen; change.full_screen = true; }
+            else if (row == 3) { s.scale = (s.scale + (step ? step : 1) + 9) % 9; change.scale = true; }
+            else if (row == 4) s.volume = std::clamp(s.volume + step * 5, 0, 100);
+        }
+        if (hit(&SettingsKeys::back) || (row == 5 && select)) { state = Leaving; leaving = 0; save_settings(); }
+    }
+    last = k; return change;
+}
+const std::vector<std::uint8_t> &settings_picture(int w, int h, bool can_scale) {
+    static Canvas c; const Settings &s = settings();
+    if (!dirty && c.w == w && c.h == h) return c.px;
+    dirty = false; c.w = w; c.h = h; c.s = static_cast<float>(h) / 272.0f; c.px.assign(static_cast<std::size_t>(w) * h * 4u, 255u);
+    constexpr Color bright{206, 232, 200}, dim{52, 82, 62}, line{112, 160, 118}, edge{44, 84, 58};
+    for (int y = 0; y < h; ++y) {   // the menu's bars and striped background
+        const float at = static_cast<float>(y) / c.s; Color b{8, 20, 13};
+        if (at < 48) { const float t = at / 48; b = {static_cast<int>(20 + 66 * std::exp(-t * 6)), static_cast<int>(44 + 92 * std::exp(-t * 6)), static_cast<int>(30 + 70 * std::exp(-t * 6))}; if (at > 45) b = {70, 84, 74}; }
+        else if (at >= 232) { const float t = (at - 232) / 40; b = {static_cast<int>(6 + 18 * (1 - t)), static_cast<int>(18 + 34 * (1 - t)), static_cast<int>(11 + 22 * (1 - t))}; if (at < 233.2f) b = {52, 92, 62}; }
+        else if (static_cast<int>(at) % 3 == 0) b = {11, 27, 17};
+        for (int x = 0; x < w; ++x) { auto *p = &c.px[(static_cast<std::size_t>(y) * w + x) * 4u]; p[0] = static_cast<std::uint8_t>(b.r); p[1] = static_cast<std::uint8_t>(b.g); p[2] = static_cast<std::uint8_t>(b.b); }
+    }
+    c.fill({{0, 0, 172, 0}, {172, 0, 140, 45}, {140, 45, 0, 45}, {0, 45, 0, 0}}, {9, 16, 12});
+    c.box(0, 49, 12, 183, {0, 0, 0}); c.box(470, 49, 10, 183, {0, 0, 0});
+    c.text(font, "SETTINGS", 11, 32, 15, {196, 206, 196}); c.box(11, 37, c.text(font, "SETTINGS", 11, 32, 15, bright, 1, true) - 11, 1.4f, line);
+    c.box(40, 62, 400, 152, {0, 0, 0}, 0.86f); c.frame(40, 62, 400, 152, edge); c.box(40, 62, 400, 1, line);
+    const auto on = [](bool b) { return std::string(b ? "ON" : "OFF"); };
+    const std::string values[6]{std::to_string(s.mouse), on(s.invert), on(s.full_screen), !can_scale ? "480 X 272" : s.scale ? std::to_string(480 * s.scale) + " X " + std::to_string(272 * s.scale) : "MATCH WINDOW", std::to_string(static_cast<int>(s.volume)), ""};
+    const char *names[6]{"MOUSE SPEED", "INVERT MOUSE", "FULL SCREEN", "RESOLUTION", "VOLUME", "BACK"};
+    for (int i = 0; i < 6; ++i) {
+        const float y = 86 + static_cast<float>(i) * 22; const bool here = i == row; const Color ink = here ? bright : dim;
+        if (here) { c.box(52, y - 14, 376, 20, {20, 44, 28}); c.frame(52, y - 14, 376, 20, line, 0.7f); }
+        c.text(font, names[i], 62, y, 10.5f, ink);
+        if (i == 5) continue;
+        const float width = c.text(font, values[i], 0, y, 10.5f, ink, 1, true);
+        if (i == 0 || i == 4) {
+            const float part = i == 0 ? static_cast<float>(s.mouse) / 20 : static_cast<float>(s.volume) / 100;
+            c.frame(262, y - 8, 110, 8, ink, 0.8f); c.box(264, y - 6, 106 * part, 4, ink); c.text(font, values[i], 418 - width, y, 10.5f, ink);
+        } else {
+            c.text(font, values[i], 340 - width / 2, y, 10.5f, ink);
+            if (here && (i != 3 || can_scale)) for (const float d : {-1.0f, 1.0f}) { const float x = 340 + d * 78; c.fill({{x + d * 5, y - 4, x, y - 8}, {x, y - 8, x, y}, {x, y, x + d * 5, y - 4}}, bright); }
+        }
+    }
+    const auto button = [&](float x, bool cross, const char *label) {
+        std::vector<Canvas::Line> ring; for (const float r : {8.0f, 6.8f}) for (int i = 0; i < 40; ++i) { float a = static_cast<float>(i) * 0.15708f, b = a + 0.15708f; if (r < 7) std::swap(a, b); ring.push_back({x + r * std::cos(a), 252 + r * std::sin(a), x + r * std::cos(b), 252 + r * std::sin(b)}); }
+        c.fill(ring, line);
+        if (cross) for (const float d : {-1.0f, 1.0f}) c.fill({{x - 4, 252 - d * 3, x - 3, 252 - d * 4}, {x - 3, 252 - d * 4, x + 4, 252 + d * 3}, {x + 4, 252 + d * 3, x + 3, 252 + d * 4}, {x + 3, 252 + d * 4, x - 4, 252 - d * 3}}, bright);
+        else { std::vector<Canvas::Line> o; for (const float r : {4.2f, 3.0f}) for (int i = 0; i < 24; ++i) { float a = static_cast<float>(i) * 0.2618f, b = a + 0.2618f; if (r < 4) std::swap(a, b); o.push_back({x + r * std::cos(a), 252 + r * std::sin(a), x + r * std::cos(b), 252 + r * std::sin(b)}); } c.fill(o, bright); }
+        c.text(font, label, x + 21, 256, 10.5f, bright);
+    };
+    button(31, false, "BACK"); button(374, true, "SELECT");
+    return c.px;
+}
+std::filesystem::path settings_text_file(const std::filesystem::path &file, bool &temporary) {
+    temporary = false; if (!enabled || file.filename() != "HUD.INT") return file;
+    std::ifstream in(file, std::ios::binary); std::string t(std::istreambuf_iterator<char>(in), {});
+    // One letter longer, so a line end two lines further down gives up its spare byte: the size on the disc must stay.
+    const std::string from = "\r\nCREDIT=CREDITS\r\n"; const auto at = t.find(from); if (at == std::string::npos) return file;
+    const auto spare = t.find("\r\n\r\n\r\n", at + from.size()); if (spare == std::string::npos || spare > at + 200u) return file;
+    t.erase(spare + 4u, 1u); t.replace(at, from.size(), "\r\nCREDIT=SETTINGS\r\n");
+    const auto copy = std::filesystem::temp_directory_path() / ("splintercell-" + std::to_string(getpid()) + ".txt");
+    std::ofstream out(copy, std::ios::binary | std::ios::trunc); out << t; out.close(); if (!out) return file;
+    temporary = true; return copy;
+}
+namespace { double mouse_x, mouse_y; int camera_seen; }
+void mouse_moved(int dx, int dy) { mouse_x += dx; mouse_y += dy; }
+bool mouse_camera_in_use() { return camera_seen > 0 && --camera_seen > 0; }
+// The game's camera object: +11056 mode (settings of 192 bytes each), +11060 player controller, +11068 the
+// character. Rotations are at +448 (pitch, yaw), 65536 to the full circle. The game then adds the stick,
+// applies its limits and moves the camera.
+void mouse_turn_camera(psprecomp::GuestMemory &m, std::uint32_t camera, bool sam) {
+    camera_seen = 8;
+    // 10: 0.05 degrees per count. Slower through a scope: +888 of the controller is the viewing angle, normally 75.
+    const float view = std::bit_cast<float>(m.load32(m.load32(camera + 11060u) + 888u));
+    const double zoom = view > 1 && view < 75 ? std::tan(view * 0.0087266) / std::tan(75 * 0.0087266) : 1.0;
+    const Settings &s = settings(); const double turn = s.mouse * 0.005 * 65536.0 / 360.0 * zoom;
+    const int yaw = static_cast<int>(mouse_x * turn), pitch = static_cast<int>((s.invert ? mouse_y : -mouse_y) * turn);
+    mouse_x -= yaw / turn; mouse_y -= (s.invert ? pitch : -pitch) / turn;
+    if (yaw == 0 && pitch == 0) return;
+    const std::uint32_t rotation = m.load32(camera + 11060u) + 448u, pawn = m.load32(camera + 11068u) + 448u;
+    const auto word = [&](std::uint32_t a) { return static_cast<std::int32_t>(m.load32(a)); };
+    const auto wrap = [](int v) { return static_cast<int>(static_cast<std::int16_t>(v)); };
+    // Beyond a limit the game eases back; stop at the limit instead so the view doesn't bounce.
+    const auto move = [&](std::uint32_t at, int by, int base, int low, int high) {
+        const int old = wrap(word(at) - base), now = old + by;
+        m.store32(at, static_cast<std::uint32_t>(base + (by > 0 ? std::min(now, std::max(old, high)) : std::max(now, std::min(old, low)))));
+    };
+    const unsigned mode = m.load8(camera + 11056u); const std::uint32_t limits = camera + mode * 192u;
+    if (sam && word(limits + 1020u) != 0) {
+        const int behind = mode >= 0x2Cu && mode <= 0x2Eu ? 0x8000 : 0;
+        move(rotation, pitch, word(pawn), word(limits + 972u), word(limits + 976u));
+        const int low = word(limits + 964u), high = word(limits + 968u);
+        if (mode == 0x30u || low <= -32767 || high >= 32767) m.store32(rotation + 4u, static_cast<std::uint32_t>(word(rotation + 4u) + yaw));
+        else move(rotation + 4u, yaw, word(pawn + 4u) + behind, low, high);
+    } else {
+        move(rotation, pitch, 0, word(camera + 11324u), word(camera + 11320u));
+        m.store32(rotation + 4u, static_cast<std::uint32_t>(word(rotation + 4u) + yaw));
+    }
+}
+}

@@ -1,6 +1,7 @@
 #pragma once
 // The handful of Windows waveOut calls base/audio_output.cpp uses, on top of an SDL audio callback.
 #include <SDL.h>
+#include "settings.hpp"
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -22,7 +23,7 @@ inline void sdl_waveout_fill(void *user, Uint8 *out, int length) {
         std::memcpy(out, h->lpData + d.offset, n); out += n; want -= n; d.offset += n;
         if (d.offset == h->dwBufferLength) { d.queue.pop_front(); d.offset = 0u; sdl_waveout_done(h); }
     }
-    std::memset(out, 0, want);
+    std::memset(out, 0, want); vcs::apply_volume(out + want - length, static_cast<std::size_t>(length));
 }
 inline MMRESULT waveOutOpen(HWAVEOUT *device, DWORD, const WAVEFORMATEX *f, int, int, DWORD) {
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return 1u;

@@ -3,6 +3,7 @@
 #include "audio_output.hpp"
 #include "display_window.hpp"
 #include "vcs_camera_input.hpp"
+#include "settings.hpp"
 #include "vcs_vehicle_input.hpp"
 #include "vcs_media_decoder.hpp"
 #include "vcs_config.hpp"
@@ -52,6 +53,7 @@ using RuntimePostImportHook = void (*)(Runtime &, AllegrexContext &);
 void set_runtime_post_import_hook(RuntimePostImportHook hook) noexcept;
 }
 
+namespace vcs { extern std::uint32_t (*scripted_buttons)(); }
 namespace vcs {
 // Set by main.cpp: true while the game swaps buffers in a loop that must not be paced.
 bool (*sce_swap_is_free)(psprecomp::Runtime &) = nullptr;
@@ -1437,13 +1439,17 @@ bool controller_pulse_active(const ControllerPulseConfig &pulse) {
            (pulse.buttons != 0u || pulse.has_lx || pulse.has_ly);
 }
 
+std::uint32_t pulse_buttons() {
+    std::uint32_t buttons = 0u;
+    for (const ControllerPulseConfig &pulse : controller_pulse_configs()) if (controller_pulse_active(pulse)) buttons |= pulse.buttons;
+    return buttons;
+}
+
 std::uint32_t effective_controller_buttons() {
     // Live keyboard input is ORed in; deterministic vblank pulses keep scripted
     // validation runs reproducible whether or not a window is open.
     std::uint32_t buttons = controller_state.buttons | display_window_buttons();
-    for (const ControllerPulseConfig &pulse : controller_pulse_configs()) {
-        if (controller_pulse_active(pulse)) buttons |= pulse.buttons;
-    }
+    if (!settings_visible()) buttons |= pulse_buttons();
     if (display_vblank_index > sce_last_button_read + kReadPause) sce_menu_buttons_from = display_vblank_index + kMenuButtonHoldoff;
     sce_last_button_read = display_vblank_index;
     if (display_vblank_index < sce_menu_buttons_from)
@@ -5426,6 +5432,7 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
         chained_diagnostics ? &vcs_post_chained_call_hook : nullptr);
     reset_frame_capture();
     psprecomp::set_runtime_thread_identity(0, "module_start");
+    scripted_buttons = &pulse_buttons;
     runtime.register_function(0x00000000u, &vcs_module_thread_return, "psp_thread_return");
     runtime.register_function(0x00000004u, &vcs_interrupt_return, "psp_interrupt_return");
     runtime.register_hle("SysMemUserForUser", 0x7591C7DBu,
@@ -9197,7 +9204,9 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
                     if (parsed) {
                         if (const auto *disc_file = find_virtual_disc_file(
                                 static_cast<std::uint32_t>(raw_lbn), raw_size)) {
-                            std::fstream stream(disc_file->native_path, std::ios::binary | std::ios::in);
+                            bool temporary = false; const auto text_file = settings_text_file(disc_file->native_path, temporary);
+                            std::fstream stream(text_file, std::ios::binary | std::ios::in);
+                            if (temporary) { std::error_code ec; std::filesystem::remove(text_file, ec); }
                             if (stream) {
                                 const auto fd = file_table.next_fd++;
                                 file_table.files.emplace(fd, std::move(stream));

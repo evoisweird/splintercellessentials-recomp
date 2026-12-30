@@ -41,6 +41,7 @@ Keys are listed at the top of `play.sh`. The log is `logs/play.txt`.
 | `host/movies.*` | The videos, with subtitles |
 | `host/sce_hle.inc` | System calls this game needs beyond the GTA profile |
 | `host/gl_renderer.*`, `host/gl_submit.inc` | The OpenGL renderer: one shader for every PSP drawing state, and the hand-over from the PSP side |
+| `host/settings.*` | PC settings (`host/settings.ini`), the settings screen in place of Credits, and the mouse camera |
 | `host/sdl_*` | Window, keyboard, gamepad, sound device |
 | `host/base/` | PSPRecomp's GTA host with this game's changes (system calls, graphics, sound mixer) |
 | `patches/host_base.patch` | Those changes only, against `make_host.py` + `patch_host.py` output |
@@ -58,6 +59,11 @@ Keys are listed at the top of `play.sh`. The log is `logs/play.txt`.
 - Late sound buffers (under 20 ms) join the previous one; restarting the stream instead is heard as crackle.
 - Quit Game in a mission closes the program. On a PSP it returns to the menu.
 - The game copies its loading pictures straight into video memory, so the OpenGL renderer looks for changes there.
+- Mouse camera: `main.cpp` replaces `EPlayerCam::UpdateRotationForSam/Other`, turns the view, then runs the original.
+  Mouse units are exact in every camera mode; through a scope they shrink with the viewing angle.
+- Settings screen: the game still opens its credits page (class hash 0xA0BE4289, `GUIController` +0x64); the host draws
+  over it with the disc's own menu font and sends Circle to leave. The word CREDITS is changed as HUD.INT is read.
+- `SCE_MOUSE=FIRST-LAST:DX,DY;...` moves the mouse in test runs.
 - Clearing ignores the depth test. Getting that wrong left old goggles pictures behind as fog.
 - `scripts/glcompare.sh` draws the same frames with both renderers and compares them. `SCE_GL_STEP=VBLANK`
   names the first draws that differ.

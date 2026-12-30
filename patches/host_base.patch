@@ -1,6 +1,6 @@
 diff -ruN a/host/base/audio_output.cpp b/host/base/audio_output.cpp
---- a/host/base/audio_output.cpp	2026-12-29 18:52:12.314442379 -0600
-+++ b/host/base/audio_output.cpp	2026-12-29 18:52:12.316395560 -0600
+--- a/host/base/audio_output.cpp	2026-12-29 19:19:59.257151519 -0600
++++ b/host/base/audio_output.cpp	2026-12-29 19:19:59.259093548 -0600
 @@ -53,6 +53,10 @@
  constexpr std::size_t kRingFrames = kSampleRate * 2u;
  constexpr std::size_t kGuestChannels = 9u;
@@ -45,8 +45,8 @@ diff -ruN a/host/base/audio_output.cpp b/host/base/audio_output.cpp
               << " submit_avg_us=" << average_submit_us
               << " submit_max_us=" << state.submit_cpu_max_ns / 1000u << "\n";
 diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
---- a/host/base/ge_renderer.cpp	2026-12-29 18:52:12.314858709 -0600
-+++ b/host/base/ge_renderer.cpp	2026-12-29 18:52:12.320009804 -0600
+--- a/host/base/ge_renderer.cpp	2026-12-29 19:19:59.257525450 -0600
++++ b/host/base/ge_renderer.cpp	2026-12-29 19:19:59.260067974 -0600
 @@ -1,5 +1,6 @@
  #include "ge_renderer.hpp"
  #include "ge_gpu_backend.hpp"
@@ -351,8 +351,8 @@ diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
      //
      // Ported from ThirteenAG's WidescreenFixesPack, plugin
 diff -ruN a/host/base/ge_renderer.hpp b/host/base/ge_renderer.hpp
---- a/host/base/ge_renderer.hpp	2026-12-29 18:52:12.314965970 -0600
-+++ b/host/base/ge_renderer.hpp	2026-12-29 18:52:12.320362956 -0600
+--- a/host/base/ge_renderer.hpp	2026-12-29 19:19:59.257610590 -0600
++++ b/host/base/ge_renderer.hpp	2026-12-29 19:19:59.260230408 -0600
 @@ -91,6 +91,11 @@
  // persistent matrix state. Returns false only when the guest stream is malformed.
  // Vertex formats not implemented by this checkpoint are skipped while still
@@ -366,8 +366,8 @@ diff -ruN a/host/base/ge_renderer.hpp b/host/base/ge_renderer.hpp
                           const std::array<std::uint32_t, 256> &commands,
                           const GeTransformState &transform,
 diff -ruN a/host/base/vcs_media_decoder.cpp b/host/base/vcs_media_decoder.cpp
---- a/host/base/vcs_media_decoder.cpp	2026-12-29 18:52:12.315192555 -0600
-+++ b/host/base/vcs_media_decoder.cpp	2026-12-29 18:52:12.321961051 -0600
+--- a/host/base/vcs_media_decoder.cpp	2026-12-29 19:19:59.257858664 -0600
++++ b/host/base/vcs_media_decoder.cpp	2026-12-29 19:19:59.260614468 -0600
 @@ -208,7 +208,7 @@
  namespace {
  
@@ -399,8 +399,8 @@ diff -ruN a/host/base/vcs_media_decoder.cpp b/host/base/vcs_media_decoder.cpp
      state.diag = diag;
      if (diag) std::fprintf(stderr, "[pmf-audio] elementary=%zu bytes\n", state.stream.size());
 diff -ruN a/host/base/vcs_media_decoder.hpp b/host/base/vcs_media_decoder.hpp
---- a/host/base/vcs_media_decoder.hpp	2026-12-29 18:52:12.315210479 -0600
-+++ b/host/base/vcs_media_decoder.hpp	2026-12-29 18:52:12.322001286 -0600
+--- a/host/base/vcs_media_decoder.hpp	2026-12-29 19:19:59.257875746 -0600
++++ b/host/base/vcs_media_decoder.hpp	2026-12-29 19:19:59.260640286 -0600
 @@ -66,7 +66,8 @@
      PmfAudioDecoder(PmfAudioDecoder &&) noexcept;
      PmfAudioDecoder &operator=(PmfAudioDecoder &&) noexcept;
@@ -412,9 +412,16 @@ diff -ruN a/host/base/vcs_media_decoder.hpp b/host/base/vcs_media_decoder.hpp
      [[nodiscard]] bool is_open() const noexcept;
      void close() noexcept;
 diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
---- a/host/base/vcs_profile.cpp	2026-12-29 18:52:12.315252858 -0600
-+++ b/host/base/vcs_profile.cpp	2026-12-29 18:52:12.322284978 -0600
-@@ -9,6 +9,7 @@
+--- a/host/base/vcs_profile.cpp	2026-12-29 19:19:59.257916843 -0600
++++ b/host/base/vcs_profile.cpp	2026-12-29 19:19:59.261668373 -0600
+@@ -3,12 +3,14 @@
+ #include "audio_output.hpp"
+ #include "display_window.hpp"
+ #include "vcs_camera_input.hpp"
++#include "settings.hpp"
+ #include "vcs_vehicle_input.hpp"
+ #include "vcs_media_decoder.hpp"
+ #include "vcs_config.hpp"
  #include "framebuffer_capture.hpp"
  #include "ge_renderer.hpp"
  #include "ge_gpu_backend.hpp"
@@ -422,9 +429,11 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
  #include "vcs_project2dfx.hpp"
  
  #include "psprecomp/common.hpp"
-@@ -52,6 +53,14 @@
+@@ -51,7 +53,16 @@
+ void set_runtime_post_import_hook(RuntimePostImportHook hook) noexcept;
  }
  
++namespace vcs { extern std::uint32_t (*scripted_buttons)(); }
  namespace vcs {
 +// Set by main.cpp: true while the game swaps buffers in a loop that must not be paced.
 +bool (*sce_swap_is_free)(psprecomp::Runtime &) = nullptr;
@@ -437,7 +446,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
  static std::filesystem::path sce_resolve(const psprecomp::Runtime &runtime, const std::string &psp_path);
  
  namespace {
-@@ -1341,9 +1350,9 @@
+@@ -1341,9 +1352,9 @@
      return end != text && *end == '\0' ? static_cast<std::uint64_t>(value) : fallback;
  }
  
@@ -450,7 +459,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
          constexpr std::array<const char *, 8> suffixes{"", "2", "3", "4", "5", "6", "7", "8"};
          for (std::size_t index = 0; index < values.size(); ++index) {
              const std::string suffix = suffixes[index];
-@@ -1367,6 +1376,15 @@
+@@ -1367,6 +1378,15 @@
                  value.has_ly = true;
              }
          }
@@ -466,10 +475,24 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
          return values;
      }();
      return configs;
-@@ -1426,6 +1444,10 @@
-     for (const ControllerPulseConfig &pulse : controller_pulse_configs()) {
-         if (controller_pulse_active(pulse)) buttons |= pulse.buttons;
-     }
+@@ -1419,13 +1439,21 @@
+            (pulse.buttons != 0u || pulse.has_lx || pulse.has_ly);
+ }
+ 
++std::uint32_t pulse_buttons() {
++    std::uint32_t buttons = 0u;
++    for (const ControllerPulseConfig &pulse : controller_pulse_configs()) if (controller_pulse_active(pulse)) buttons |= pulse.buttons;
++    return buttons;
++}
++
+ std::uint32_t effective_controller_buttons() {
+     // Live keyboard input is ORed in; deterministic vblank pulses keep scripted
+     // validation runs reproducible whether or not a window is open.
+     std::uint32_t buttons = controller_state.buttons | display_window_buttons();
+-    for (const ControllerPulseConfig &pulse : controller_pulse_configs()) {
+-        if (controller_pulse_active(pulse)) buttons |= pulse.buttons;
+-    }
++    if (!settings_visible()) buttons |= pulse_buttons();
 +    if (display_vblank_index > sce_last_button_read + kReadPause) sce_menu_buttons_from = display_vblank_index + kMenuButtonHoldoff;
 +    sce_last_button_read = display_vblank_index;
 +    if (display_vblank_index < sce_menu_buttons_from)
@@ -477,7 +500,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
      return buttons;
  }
  
-@@ -2483,7 +2505,13 @@
+@@ -2483,7 +2511,13 @@
          return (sample_frames * 1000000ull) / rate;
      };
      std::uint64_t start = channel.queue_anchor_us + elapsed_us(channel.queued_frames);
@@ -492,7 +515,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
          // Either the first buffer of a stream, or the guest fell far enough
          // behind that the queue really did drain.  Both are genuine
          // discontinuities: restart the anchor here.
-@@ -4254,6 +4282,7 @@
+@@ -4254,6 +4288,7 @@
  bool execute_ge_list(psprecomp::Runtime &runtime, GeListRecord &list,
                       std::vector<GuestCallbackInvocation> &callbacks,
                       const std::atomic<std::uint32_t> *async_stall = nullptr) {
@@ -500,7 +523,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
      constexpr std::uint64_t kMaximumCommandsPerRun = 4'000'000u;
      const bool time_ge = frame_time_diag_enabled();
      const bool ge_histogram = ge_histogram_diag_enabled();
-@@ -4369,6 +4398,19 @@
+@@ -4369,6 +4404,19 @@
          case kGeCommandIndexAddress:
              ge_state.index_address = ge_relative_address(data);
              break;
@@ -520,7 +543,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
          case kGeCommandPrimitive: {
              if (ge_histogram) ++list.primitive_commands;
              const std::uint32_t draw_vertex_address = ge_state.vertex_address;
-@@ -4510,8 +4552,32 @@
+@@ -4510,8 +4558,32 @@
                                << ge_state.transform.world[10] << ',' << ge_state.transform.world[11]
                                << " viewT=" << ge_state.transform.view[9] << ','
                                << ge_state.transform.view[10] << ',' << ge_state.transform.view[11]
@@ -555,7 +578,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
                      std::cerr.unsetf(std::ios::floatfield);
                  }
              }
-@@ -4554,7 +4620,10 @@
+@@ -4554,7 +4626,10 @@
                  ge_execution_stop(runtime, "GE BBOX failed at " + psprecomp::hex32(op_pc) + ": " + bbox_error);
                  return false;
              }
@@ -567,7 +590,15 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
              ge_state.vertex_address = result.next_vertex_address;
              ge_state.index_address = result.next_index_address;
              break;
-@@ -6866,7 +6935,9 @@
+@@ -5357,6 +5432,7 @@
+         chained_diagnostics ? &vcs_post_chained_call_hook : nullptr);
+     reset_frame_capture();
+     psprecomp::set_runtime_thread_identity(0, "module_start");
++    scripted_buttons = &pulse_buttons;
+     runtime.register_function(0x00000000u, &vcs_module_thread_return, "psp_thread_return");
+     runtime.register_function(0x00000004u, &vcs_interrupt_return, "psp_interrupt_return");
+     runtime.register_hle("SysMemUserForUser", 0x7591C7DBu,
+@@ -6866,7 +6942,9 @@
              }
              set_success(ctx);
              const bool waited = std::exchange(display_waited_since_swap, false);
@@ -578,7 +609,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
                  display_swap_wait(rt, ctx);
                  display_waited_since_swap = false;
              }
-@@ -7049,6 +7120,7 @@
+@@ -7049,6 +7127,7 @@
              display_state.buffer_width,
              display_state.pixel_format,
          };
@@ -586,7 +617,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
          capture_frame_if_requested(rt.memory(), displayed);
          dump_ram_if_requested(rt.memory());
          ge_gpu_backend_set_display_framebuffer(display_state.frame_buffer);
-@@ -7187,7 +7259,7 @@
+@@ -7187,7 +7266,7 @@
              }
              savedata_utility = SavedataUtilityState{UtilityStatus::Init, parameter, false};
              rt.memory().store32(parameter + kUtilityCommonResultOffset, 0u);
@@ -595,7 +626,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
                  std::cerr << "[hle] savedata init mode=" << rt.memory().load32(parameter + kSavedataModeOffset)
                            << " game=" << read_fixed_string(rt.memory(), parameter + kSavedataGameNameOffset, 13u)
                            << " save=" << read_fixed_string(rt.memory(), parameter + kSavedataSaveNameOffset, 20u)
-@@ -7209,7 +7281,7 @@
+@@ -7209,7 +7288,7 @@
                  rt.memory().store32(savedata_utility.parameter_address + kUtilityCommonResultOffset, result);
                  savedata_utility.operation_complete = true;
                  savedata_utility.status = UtilityStatus::Quit;
@@ -604,3 +635,14 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
                      std::cerr << "[hle] savedata operation result=0x" << std::hex << std::uppercase << result
                                << std::nouppercase << std::dec << "\n";
                  }
+@@ -9125,7 +9204,9 @@
+                     if (parsed) {
+                         if (const auto *disc_file = find_virtual_disc_file(
+                                 static_cast<std::uint32_t>(raw_lbn), raw_size)) {
+-                            std::fstream stream(disc_file->native_path, std::ios::binary | std::ios::in);
++                            bool temporary = false; const auto text_file = settings_text_file(disc_file->native_path, temporary);
++                            std::fstream stream(text_file, std::ios::binary | std::ios::in);
++                            if (temporary) { std::error_code ec; std::filesystem::remove(text_file, ec); }
+                             if (stream) {
+                                 const auto fd = file_table.next_fd++;
+                                 file_table.files.emplace(fd, std::move(stream));

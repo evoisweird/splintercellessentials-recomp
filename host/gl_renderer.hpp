@@ -30,6 +30,7 @@ struct GlState {
 bool gl_wanted() noexcept;                      // SCE_RENDERER=gl
 bool gl_start(SDL_Window *window);              // false: use the CPU renderer
 void gl_stop() noexcept;
+void gl_set_scale(int scale);                   // 0: match the window. SCE_GL_SCALE wins
 bool gl_present_surface(std::uint32_t address); // false: nothing drawn there
 void gl_present_rgba(std::span<const std::byte> rgba, std::uint32_t w, std::uint32_t h);
 // Drawing side (gl_submit.inc)

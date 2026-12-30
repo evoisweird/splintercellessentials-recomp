@@ -1,20 +1,42 @@
 // Window, keyboard and gamepad for Linux (SDL2). Everything runs on the game thread, once per frame.
 #include "base/display_window.hpp"
 #include "gl_renderer.hpp"
+#include "settings.hpp"
 #include <SDL.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
+#include <cstdio>
 #include <iostream>
 #include <string>
 namespace vcs {
+std::uint32_t (*scripted_buttons)();   // SCE_KEYS, set by vcs_profile.cpp
 namespace {
 SDL_Window *window; SDL_Renderer *renderer; SDL_Texture *texture; SDL_GameController *pad;
 std::uint32_t texture_w, texture_h; bool closed; HostInputState input;
 enum : std::uint32_t { Select = 1, Start = 8, Up = 0x10, Right = 0x20, Down = 0x40, Left = 0x80, L = 0x100, R = 0x200,
                        Triangle = 0x1000, Circle = 0x2000, Cross = 0x4000, Square = 0x8000 };
+std::uint32_t test_buttons() { return scripted_buttons ? scripted_buttons() : 0u; }
 std::uint8_t axis(float v) { return static_cast<std::uint8_t>(std::clamp(std::lround(128.0f + v * 127.0f), 0l, 255l)); }
+void full_screen(bool on) { SDL_SetWindowFullscreen(window, on ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0); }
+// The pointer belongs to the camera while the game turns it: not in menus, videos or when paused.
+void hold_mouse(bool wanted) {
+    static bool held = false; wanted = wanted && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0u;
+    if (wanted == held) return;
+    held = wanted; SDL_SetRelativeMouseMode(held ? SDL_TRUE : SDL_FALSE); SDL_FlushEvent(SDL_MOUSEMOTION);
+}
+// SCE_MOUSE=FIRST-LAST:DX,DY;... moves the mouse that much per picture between those pictures (tests)
+bool test_mouse() {
+    static const char *const moves = std::getenv("SCE_MOUSE"); static int picture = 0; if (!moves) return false;
+    ++picture;
+    for (const char *p = moves; p; p = std::strchr(p, ';'), p = p ? p + 1 : p) { int a, b, x, y; if (std::sscanf(p, "%d-%d:%d,%d", &a, &b, &x, &y) == 4 && picture >= a && picture <= b) {
+        SDL_Event e{}; e.type = SDL_MOUSEMOTION; e.motion.xrel = x; e.motion.yrel = y; SDL_PushEvent(&e); } }
+    return true;
+}
 void poll() {
+    static const bool testing = std::getenv("SCE_MOUSE") != nullptr; const bool camera = mouse_camera_in_use();
+    if (!testing) hold_mouse(camera); else { static bool was = false; if (camera != was) std::cerr << "[mouse] " << ((was = camera) ? "turns the camera" : "free") << "\n"; test_mouse(); }
     // SCE_RESIZE=CALLS: tests a window size change after that many pictures
     static int resize = [] { const char *t = std::getenv("SCE_RESIZE"); return t ? std::atoi(t) : 0; }();
     if (resize > 0 && --resize == 0) SDL_SetWindowSize(window, 2560, 1440);
@@ -22,7 +44,8 @@ void poll() {
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_QUIT) closed = true;
         else if (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.scancode == SDL_SCANCODE_F11)
-            SDL_SetWindowFullscreen(window, SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+            { settings().full_screen = !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP); full_screen(settings().full_screen); save_settings(); }
+        else if (e.type == SDL_MOUSEMOTION && camera && (testing || SDL_GetRelativeMouseMode())) mouse_moved(e.motion.xrel, e.motion.yrel);
         else if (e.type == SDL_CONTROLLERDEVICEADDED && !pad) pad = SDL_GameControllerOpen(e.cdevice.which);
         else if (e.type == SDL_CONTROLLERDEVICEREMOVED && pad && !SDL_GameControllerGetAttached(pad)) { SDL_GameControllerClose(pad); pad = nullptr; }
     }
@@ -48,6 +71,14 @@ void poll() {
         x += stick(SDL_CONTROLLER_AXIS_LEFTX); y += stick(SDL_CONTROLLER_AXIS_LEFTY);
         cx += stick(SDL_CONTROLLER_AXIS_RIGHTX); cy += stick(SDL_CONTROLLER_AXIS_RIGHTY);
     }
+    if (settings_visible()) {
+        const std::uint32_t b = s.buttons | test_buttons();
+        const SettingsChange change = settings_input({(b & Up) != 0u || y < -0.5f, (b & Down) != 0u || y > 0.5f, (b & Left) != 0u || x < -0.5f, (b & Right) != 0u || x > 0.5f,
+                                                      (b & Cross) != 0u, (b & (Circle | Start)) != 0u}, gl_active());
+        if (change.full_screen) full_screen(settings().full_screen);
+        if (change.scale) gl_set_scale(settings().scale);
+        input = {}; input.buttons = settings_guest_buttons(); return;
+    }
     // The game turns its camera with "hold Circle + stick"; the right stick and IJKL do that chord.
     if (cx != 0.0f || cy != 0.0f) { s.buttons |= Circle; x = cx; y = cy; }
     s.analog_x = axis(x); s.analog_y = axis(y); input = s;
@@ -65,7 +96,7 @@ void display_window_start() {
     if (gl_wanted()) { SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4); SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE); SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0); }
     window = SDL_CreateWindow("Splinter Cell Essentials", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 480 * scale, 272 * scale, SDL_WINDOW_RESIZABLE | (gl_wanted() ? SDL_WINDOW_OPENGL : 0));
-    if (window && gl_wanted() && gl_start(window)) return;
+    if (window && gl_wanted() && gl_start(window)) { if (settings().full_screen) full_screen(true); return; }
     if (gl_wanted()) {      // no OpenGL 4.5 here: a plain window and the CPU renderer
         std::cerr << "[window] OpenGL is not available, using the CPU renderer\n";
         if (window) SDL_DestroyWindow(window);
@@ -73,11 +104,20 @@ void display_window_start() {
     }
     if (window) renderer = SDL_CreateRenderer(window, -1, 0);
     if (!renderer) { std::cerr << "[window] " << SDL_GetError() << "\n"; closed = true; return; }
-    SDL_RenderSetLogicalSize(renderer, 480, 272);
+    SDL_RenderSetLogicalSize(renderer, 480, 272); if (settings().full_screen) full_screen(true);
 }
 void display_window_set_status(const char *) {}
 void display_window_set_aspect_lock(bool) noexcept {}
+// The settings screen, drawn at the window's own size.
+bool present_settings() {
+    if (!settings_visible()) return false;
+    int w = 480, h = 272; if (gl_active()) SDL_GL_GetDrawableSize(window, &w, &h); else if (renderer) SDL_GetRendererOutputSize(renderer, &w, &h); else return false;
+    int dw = w, dh = w * 272 / 480; if (dh > h) { dh = h; dw = h * 480 / 272; }
+    const auto &picture = settings_picture(std::max(dw, 480), std::max(dh, 272), gl_active());
+    display_window_present_rgba(std::as_bytes(std::span(picture)), static_cast<std::uint32_t>(std::max(dw, 480)), static_cast<std::uint32_t>(std::max(dh, 272))); return true;
+}
 void display_window_present(const psprecomp::GuestMemory &memory, const FramebufferDescription &d) {
+    settings_watch(memory); if (present_settings()) return;
     if (gl_active() && gl_present_surface(d.address)) { poll(); return; }
     if (!renderer && !gl_active()) return;
     if (d.address != 0u && d.stride != 0u) display_window_present_rgba(decode_framebuffer_rgba(memory, d), d.width, d.height); else poll();

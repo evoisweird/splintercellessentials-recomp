@@ -10,6 +10,7 @@
 #include "base/display_window.hpp"
 #include "base/audio_output.hpp"
 #include "movies.hpp"
+#include "settings.hpp"
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
@@ -21,6 +22,8 @@
 #include <unistd.h>
 #include <vector>
 namespace psprecomp { void register_generated_functions(Runtime &); }
+// The translated code of the game's camera; each unit covers 16 KB of the program from 0x08804000.
+namespace psprecomp { void recomp_unit_0050(Runtime &, AllegrexContext &); void recomp_unit_0051(Runtime &, AllegrexContext &); }
 namespace vcs { void sce_install(psprecomp::Runtime &); extern bool (*sce_swap_is_free)(psprecomp::Runtime &); }
 namespace vcs { std::string sce_format_public(psprecomp::Runtime &, psprecomp::AllegrexContext &, unsigned); }
 namespace {
@@ -158,12 +161,19 @@ constexpr std::uint32_t kLineLength = kRecord + 12u, kLine = kRecord + 16u, kMen
 #ifdef SCE_MENU
 constexpr bool kThisIsMenu = true;
 constexpr const char *kProgram = "SPLINTERCELL_M.PRX";
+constexpr std::uint32_t kTurnForSam = 0x088CD534u, kTurnForOther = 0x088CF46Cu;   // EPlayerCam::UpdateRotationForSam/Other
+constexpr auto kTurnForOtherCode = &psprecomp::recomp_unit_0050;
 constexpr std::uint32_t kLogf = 0x08864E94u, kLogfType = 0x08864F2Cu, kRecovery = 0x08B1A7C0u;
 #else
 constexpr bool kThisIsMenu = false;
 constexpr const char *kProgram = "SPLINTERCELL.PRX";
+constexpr std::uint32_t kTurnForSam = 0x088CDF28u, kTurnForOther = 0x088D0030u;
+constexpr auto kTurnForOtherCode = &psprecomp::recomp_unit_0051;
 constexpr std::uint32_t kLogf = 0x08865A9Cu, kLogfType = 0x08865B34u, kRecovery = 0x08B0F388u;
 #endif
+// Mouse camera: turn the view, then let the game's own function go on from there.
+void turn_for_sam(Runtime &rt, AllegrexContext &ctx) { vcs::mouse_turn_camera(rt.memory(), ctx.gpr[4], true); psprecomp::recomp_unit_0050(rt, ctx); }
+void turn_for_other(Runtime &rt, AllegrexContext &ctx) { vcs::mouse_turn_camera(rt.memory(), ctx.gpr[4], false); kTurnForOtherCode(rt, ctx); }
 // PSPVolatileRecoveryManager rereads the level's display lists 1 KB per buffer swap after a dialog
 // or load; on a PSP those swaps don't wait for the screen.
 bool reloading(Runtime &rt) {
@@ -275,6 +285,9 @@ int main(int argc, char **argv) {
         runtime.register_function(0x08804000u, &guest_print<4u, false>, "printf");
         runtime.register_function(kLogf, &guest_print<5u, true>, "FOutputDevice::Logf");
         runtime.register_function(kLogfType, &guest_print<6u, true>, "FOutputDevice::Logf(type)");
+        const bool main_menu = kThisIsMenu && (line.rfind("S_0_0", 0) == 0 || line.rfind("s_0_0", 0) == 0);   // the menu program also runs the bonus missions
+        if (main_menu) vcs::settings_enable(root / "PSP_GAME/USRDIR/SYSTEM/BIOST___.TTF");
+        else { runtime.register_function(kTurnForSam, &turn_for_sam, "mouse camera"); runtime.register_function(kTurnForOther, &turn_for_other, "mouse camera"); }
         if (std::getenv("SCE_CHECK_ABI")) {
             psprecomp::set_runtime_pre_chained_call_hook(&abi_pre);
             psprecomp::set_runtime_post_chained_call_hook(&abi_post);

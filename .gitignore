@@ -11,6 +11,7 @@
 # Saves, builds, logs, and the unpacked tool
 /host/SAVEDATA/
 /host/VCSAudio.log
+/host/settings.ini
 /build/
 /logs/
 /tools/

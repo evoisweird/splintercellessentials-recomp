@@ -4,6 +4,7 @@
 // PSP coordinates are used unchanged. Colours are kept at 8 bits; depth keeps the PSP's 16-bit steps, so
 // surfaces that touch resolve the same way as on the PSP.
 #include "gl_renderer.hpp"
+#include "settings.hpp"
 #include "base/framebuffer_capture.hpp"
 #include "psprecomp/guest_memory.hpp"
 #define GL_GLEXT_PROTOTYPES 1
@@ -273,7 +274,7 @@ void show(unsigned fbo, int x, int y, int w, int h) {
         o << "P6\n" << ww << " " << wh << "\n255\n"; for (int y = wh; y-- > 0;) o.write(reinterpret_cast<const char *>(&rgb[static_cast<std::size_t>(y) * ww * 3u]), ww * 3);
     }
     SDL_GL_SwapWindow(window);
-    if (fixed_scale == 0 && wh > 0) set_scale((wh + 271) / 272);
+    if (fixed_scale != 0) set_scale(fixed_scale); else if (wh > 0) set_scale((wh + 271) / 272);
     next_ring(); ++frame_number;
     if (texture_bytes > (1u << 30u) || frame_number % 600u == 0u)     // drop pictures unused for 10 seconds
         for (auto it = textures.begin(); it != textures.end();)
@@ -327,12 +328,14 @@ bool gl_start(SDL_Window *w) {
     }
     small_tex = make_texture(GL_RGBA8, 480, 272); gl.CreateFramebuffers(1, &small_fbo); gl.NamedFramebufferTexture(small_fbo, GL_COLOR_ATTACHMENT0, small_tex, 0);
     if (const char *t = std::getenv("SCE_GL_COMPARE")) compare = std::atoi(t);
+    fixed_scale = settings().scale;
     if (const char *t = std::getenv("SCE_GL_SCALE")) fixed_scale = std::clamp(std::atoi(t), 0, 8);
     if (compare > 0) fixed_scale = 1;
     int wh = 0; SDL_GL_GetDrawableSize(window, nullptr, &wh); set_scale(fixed_scale ? fixed_scale : (wh + 271) / 272);
     std::cerr << "[gl] " << reinterpret_cast<const char *>(gl.GetString(GL_RENDERER)) << ", " << 480 * scale << "x" << 272 * scale << "\n";
     return active = true;
 }
+void gl_set_scale(int wanted) { if (compare <= 0 && !std::getenv("SCE_GL_SCALE")) fixed_scale = std::clamp(wanted, 0, 8); }
 void gl_stop() noexcept { if (context) SDL_GL_DeleteContext(context); context = nullptr; active = false; }
 bool gl_has_surface(std::uint32_t address) noexcept { int x, y; return (address & 0x0F000000u) == 0x04000000u && find_surface(address, x, y) != nullptr; }
 unsigned gl_find_texture(std::uint64_t key, bool &check) {
