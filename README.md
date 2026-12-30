@@ -149,6 +149,4 @@ and `scripts/insync.py` compares where each of them has the players, frame by fr
 
 ## Not done
 
-- Multiplayer: the game is told the wireless switch is off.
-- Textures, menus and videos keep the disc's own detail. In wide windows menus, HUD and videos stay 16:9 in the middle.
 - Later missions were only test-run for about 10 seconds each; the ending was tested by faking the hand-over.
