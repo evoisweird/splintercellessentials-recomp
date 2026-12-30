@@ -11,6 +11,7 @@
 #include <iostream>
 #include <string>
 namespace vcs {
+std::uint64_t frames_shown;
 std::uint32_t (*scripted_buttons)();   // SCE_KEYS, set by vcs_profile.cpp
 namespace {
 SDL_Window *window; SDL_Renderer *renderer; SDL_Texture *texture; SDL_GameController *pad;
@@ -118,6 +119,7 @@ void display_window_start() {
 void display_window_set_status(const char *) {}
 void display_window_set_aspect_lock(bool) noexcept {}
 // The settings screen, drawn at the window's own size.
+void present_rgba(std::span<const std::byte> rgba, std::uint32_t w, std::uint32_t h);
 bool present_settings() {
     if (!settings_visible()) return false;
     int w = 480, h = 272; if (gl_active()) SDL_GL_GetDrawableSize(window, &w, &h); else if (renderer) SDL_GetRendererOutputSize(renderer, &w, &h); else return false;
@@ -125,15 +127,18 @@ bool present_settings() {
     if (w - dw <= 2) dw = w;
     if (h - dh <= 2) dh = h;
     const auto &picture = settings_picture(std::max(dw, 480), std::max(dh, 272), gl_active());
-    display_window_present_rgba(std::as_bytes(std::span(picture)), static_cast<std::uint32_t>(std::max(dw, 480)), static_cast<std::uint32_t>(std::max(dh, 272))); return true;
+    present_rgba(std::as_bytes(std::span(picture)), static_cast<std::uint32_t>(std::max(dw, 480)), static_cast<std::uint32_t>(std::max(dh, 272))); return true;
 }
 void display_window_present(const psprecomp::GuestMemory &memory, const FramebufferDescription &d) {
+    static std::uint32_t before = 0; if (d.address != before) ++frames_shown;     // the game swaps two buffers
+    before = d.address;
     settings_watch(memory); if (present_settings()) return;
     if (gl_active() && gl_present_surface(d.address)) { poll(); return; }
     if (!renderer && !gl_active()) return;
-    if (d.address != 0u && d.stride != 0u) display_window_present_rgba(decode_framebuffer_rgba(memory, d), d.width, d.height); else poll();
+    if (d.address != 0u && d.stride != 0u) present_rgba(decode_framebuffer_rgba(memory, d), d.width, d.height); else poll();
 }
-void display_window_present_rgba(std::span<const std::byte> rgba, std::uint32_t w, std::uint32_t h) {
+void display_window_present_rgba(std::span<const std::byte> rgba, std::uint32_t w, std::uint32_t h) { ++frames_shown; present_rgba(rgba, w, h); }   // videos
+void present_rgba(std::span<const std::byte> rgba, std::uint32_t w, std::uint32_t h) {
     if (gl_active()) { gl_present_rgba(rgba, w, h); poll(); return; }
     if (!renderer) return;
     if (!texture || w != texture_w || h != texture_h) {
@@ -142,7 +147,11 @@ void display_window_present_rgba(std::span<const std::byte> rgba, std::uint32_t 
         SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_NONE); SDL_SetTextureScaleMode(texture, SDL_ScaleModeLinear); texture_w = w; texture_h = h;
     }
     SDL_UpdateTexture(texture, nullptr, rgba.data(), static_cast<int>(w * 4u));
-    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255); SDL_RenderClear(renderer); SDL_RenderCopy(renderer, texture, nullptr, nullptr); SDL_RenderPresent(renderer);
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255); SDL_RenderClear(renderer); SDL_RenderCopy(renderer, texture, nullptr, nullptr);
+    int ow = 0, oh = 0; SDL_GetRendererOutputSize(renderer, &ow, &oh); SDL_RenderSetLogicalSize(renderer, 0, 0);
+    draw_fps_counter(oh, frames_shown, [](int x, int y, int fw, int fh, std::uint32_t c) {
+        const SDL_Rect r{x, y, fw, fh}; SDL_SetRenderDrawColor(renderer, c >> 16 & 255u, c >> 8 & 255u, c & 255u, 255); SDL_RenderFillRect(renderer, &r); });
+    SDL_RenderSetLogicalSize(renderer, 480, 272); SDL_RenderPresent(renderer);
     poll();
 }
 DisplayWindowSurface display_window_surface() { return {}; }

@@ -25,8 +25,9 @@
 #include <vector>
 namespace psprecomp { void register_generated_functions(Runtime &); }
 // The translated code of the game's camera; each unit covers 16 KB of the program from 0x08804000.
-namespace psprecomp { void recomp_unit_0050(Runtime &, AllegrexContext &); void recomp_unit_0051(Runtime &, AllegrexContext &); void recomp_unit_0182(Runtime &, AllegrexContext &); void recomp_unit_0185(Runtime &, AllegrexContext &); }
-namespace vcs { void sce_install(psprecomp::Runtime &); extern bool (*sce_swap_is_free)(psprecomp::Runtime &); }
+namespace psprecomp { void recomp_unit_0030(Runtime &, AllegrexContext &); void recomp_unit_0106(Runtime &, AllegrexContext &); void recomp_unit_0015(Runtime &, AllegrexContext &); void recomp_unit_0050(Runtime &, AllegrexContext &); void recomp_unit_0051(Runtime &, AllegrexContext &); void recomp_unit_0182(Runtime &, AllegrexContext &); void recomp_unit_0185(Runtime &, AllegrexContext &); }
+namespace vcs { void sce_install(psprecomp::Runtime &); extern bool (*sce_swap_is_free)(psprecomp::Runtime &);
+    extern std::uint64_t (*sce_frame_period)(); extern bool (*sce_is_frame_delay)(const psprecomp::AllegrexContext &); std::uint64_t sce_guest_time_us(); }
 namespace vcs { std::string sce_format_public(psprecomp::Runtime &, psprecomp::AllegrexContext &, unsigned); }
 namespace {
 using psprecomp::Runtime; using psprecomp::AllegrexContext;
@@ -119,6 +120,13 @@ void show_wall(Runtime &rt, AllegrexContext &ctx, std::uint32_t pc, std::uint32_
         << " start=" << v(start) << " end=" << v(end) << " extent=" << v(extent) << " flags=" << psprecomp::hex32(ctx.gpr[10]);
     line = o.str(); pending = ctx.gpr[5];
 }
+// SCE_PAWN=1: the player's physics mode, position, speed and acceleration before every physics step (missions).
+void show_pawn(Runtime &rt, AllegrexContext &ctx, std::uint32_t pc, std::uint32_t) {
+    auto &m = rt.memory(); const auto p = ctx.gpr[4];
+    if (pc != 0x089E24C8u || p != m.load32(0x08B14DC4u)) return;
+    const auto v = [&](std::uint32_t a) { std::ostringstream o; for (int i = 0; i < 3; ++i) o << (i ? "," : "") << std::bit_cast<float>(m.load32(p + a + i * 4u)); return o.str(); };
+    std::cerr << "[pawn] dt=" << ctx.fpr[12] << " physics=" << int(m.load8(p + 847u)) << " at=" << v(432u) << " speed=" << v(464u) << " push=" << v(480u) << "\n";
+}
 // SCE_COUNT=1: calls per rendered view of the functions that draw the level's walls.
 void count_walls(Runtime &, AllegrexContext &ctx, std::uint32_t pc, std::uint32_t) {
     static const std::pair<std::uint32_t, const char *> names[] = {{0x089FF540u, "ProcessNode"}, {0x089FE3D8u, "ProcessLeaf"}, {0x08A77464u, "RenderBspSurface"},
@@ -168,6 +176,9 @@ constexpr auto kTurnForOtherCode = &psprecomp::recomp_unit_0050;
 constexpr std::uint32_t kPerspective = 0x08AE857Cu, kMainViews[2]{0x089AF580u, 0x089AF84Cu};     // FPerspectiveMatrix; where UGameEngine::Draw makes its cameras
 constexpr auto kPerspectiveCode = &psprecomp::recomp_unit_0185;
 constexpr std::uint32_t kLogf = 0x08864E94u, kLogfType = 0x08864F2Cu, kRecovery = 0x08B1A7C0u;
+constexpr std::uint32_t kClock = 0x0887D72Cu, kClockValue = 0x08B20250u, kLoopClock = 0x08806444u;   // appSeconds, the time it returns, where MainLoop reads it once per frame
+constexpr std::uint32_t kFrameDelay = 0x0880649Cu, kTick = 0x089AE874u;                              // MainLoop's wait, UGameEngine::Tick
+constexpr std::uint32_t kClockStep = 0x08842128u, kWaited = 0x08B1A7B0u;                             // appSecondsTick, seconds MainLoop has waited for this frame
 #else
 constexpr bool kThisIsMenu = false;
 constexpr const char *kProgram = "SPLINTERCELL.PRX";
@@ -176,6 +187,8 @@ constexpr auto kTurnForOtherCode = &psprecomp::recomp_unit_0051;
 constexpr std::uint32_t kPerspective = 0x08ADDB18u, kMainViews[2]{0x089ADB68u, 0x089ADE34u};
 constexpr auto kPerspectiveCode = &psprecomp::recomp_unit_0182;
 constexpr std::uint32_t kLogf = 0x08865A9Cu, kLogfType = 0x08865B34u, kRecovery = 0x08B0F388u;
+constexpr std::uint32_t kClock = 0x0887EAF4u, kClockValue = 0x08B17C7Cu, kLoopClock = 0x08805D9Cu;
+constexpr std::uint32_t kFrameDelay = 0x08805EE0u, kTick = 0x089AD11Cu;
 #endif
 // Mouse camera: turn the view, then let the game's own function go on from there.
 void turn_for_sam(Runtime &rt, AllegrexContext &ctx) { vcs::mouse_turn_camera(rt.memory(), ctx.gpr[4], true); psprecomp::recomp_unit_0050(rt, ctx); }
@@ -193,6 +206,41 @@ void perspective(Runtime &rt, AllegrexContext &ctx) {
     const float out[16]{1.0f / (t * wide), 0, 0, 0, 0, arg(1) / t / arg(2), 0, 0, 0, 0, depth, 1, 0, 0, -arg(3) * depth, 0};
     for (std::uint32_t i = 0; i < 16u; ++i) m.store32(ctx.gpr[4] + i * 4u, std::bit_cast<std::uint32_t>(out[i]));
     ctx.set_gpr(2, ctx.gpr[4]); ctx.pc = ctx.gpr[31];
+}
+// Frame rate. The game waits until 1/30 s has passed since the frame began and then for the screen, which makes
+// 30 frames a second in missions and 20 in the menu program. Above 30 that wait is left out and the buffer swap
+// keeps the chosen pace. The engine moves things by the time a frame took, so the game's speed stays the same.
+constexpr std::uint64_t kShortestFrame = 1250u;
+std::uint64_t frame_period() {
+    const int rate = vcs::settings().frame_rate; if (rate == 30) return 0u;
+    return rate <= 0 ? kShortestFrame : (1'000'000u + static_cast<unsigned>(rate) / 2u) / static_cast<unsigned>(rate);
+}
+bool is_frame_delay(const AllegrexContext &ctx) { return ctx.gpr[31] == kFrameDelay && vcs::settings().frame_rate != 30; }
+// The game's clock adds each step to a float that soon has little precision left for short steps. This keeps the
+// exact time. In missions appSeconds() is the time now; in the menu program it is the time of the frame, which
+// the game moves on by 1/20 s per frame and the main loop waits for: here it moves on by what the frame took.
+double clock_total = 0, frame_step = 0; std::uint64_t clock_from = 0, frame_from = 0; bool clock_runs = false;
+bool own_pace() { return vcs::settings().frame_rate == 30; }
+void exact_clock(Runtime &rt, AllegrexContext &ctx) {
+    auto &m = rt.memory(); const std::uint64_t now = vcs::sce_guest_time_us(); const bool frame = ctx.gpr[31] == kLoopClock;
+    if (own_pace()) { clock_runs = false; frame_step = 0; psprecomp::recomp_unit_0030(rt, ctx); return; }
+    if (!clock_runs) { clock_total = std::bit_cast<float>(m.load32(kClockValue)); clock_from = frame_from = now; clock_runs = true; }
+    if (frame) { frame_step = std::clamp(static_cast<double>(now - frame_from) * 1e-6, 0.0, 0.1); frame_from = now; }
+#ifdef SCE_MENU
+    if (frame) { clock_total += frame_step; m.store32(kWaited, std::bit_cast<std::uint32_t>(1.0f)); }
+#else
+    clock_total += static_cast<double>(now - clock_from) * 1e-6; clock_from = now;
+#endif
+    const float total = static_cast<float>(clock_total); m.store32(kClockValue, std::bit_cast<std::uint32_t>(total));
+    ctx.fpr[0] = total; ctx.pc = ctx.gpr[31];
+}
+#ifdef SCE_MENU
+void clock_step(Runtime &rt, AllegrexContext &ctx) { if (own_pace()) psprecomp::recomp_unit_0015(rt, ctx); else ctx.pc = ctx.gpr[31]; }
+#endif
+// UGameEngine::Tick(seconds): the main loop took them from two of those floats.
+void exact_tick(Runtime &rt, AllegrexContext &ctx) {
+    if (frame_step > 0 && std::abs(ctx.fpr[12] - frame_step) < 0.004) ctx.fpr[12] = static_cast<float>(frame_step);
+    psprecomp::recomp_unit_0106(rt, ctx);
 }
 // PSPVolatileRecoveryManager rereads the level's display lists 1 KB per buffer swap after a dialog
 // or load; on a PSP those swaps don't wait for the screen.
@@ -251,7 +299,7 @@ int main(int argc, char **argv) {
         const std::uint32_t args_at = (end + 0xFFu) & ~0xFFu;
         vcs::install_profile(runtime, args_at + 0x200u);
         vcs::sce_install(runtime);
-        vcs::sce_swap_is_free = &reloading;
+        vcs::sce_swap_is_free = &reloading; vcs::sce_frame_period = &frame_period; vcs::sce_is_frame_delay = &is_frame_delay;
         std::string error;
         if (!vcs::initialize_ge_gpu_backend(error)) throw psprecomp::Error(error);
         const auto module = elf.find_module_info(runtime.memory());
@@ -306,6 +354,10 @@ int main(int argc, char **argv) {
         runtime.register_function(kLogf, &guest_print<5u, true>, "FOutputDevice::Logf");
         runtime.register_function(kLogfType, &guest_print<6u, true>, "FOutputDevice::Logf(type)");
         runtime.register_function(kPerspective, &perspective, "wide view");
+        runtime.register_function(kClock, &exact_clock, "clock"); runtime.register_function(kTick, &exact_tick, "engine tick");
+#ifdef SCE_MENU
+        runtime.register_function(kClockStep, &clock_step, "clock step");
+#endif
         const bool main_menu = kThisIsMenu && (line.rfind("S_0_0", 0) == 0 || line.rfind("s_0_0", 0) == 0);   // the menu program also runs the bonus missions
         if (main_menu) vcs::settings_enable(root / "PSP_GAME/USRDIR/SYSTEM/BIOST___.TTF");
         else { runtime.register_function(kTurnForSam, &turn_for_sam, "mouse camera"); runtime.register_function(kTurnForOther, &turn_for_other, "mouse camera"); }
@@ -317,12 +369,13 @@ int main(int argc, char **argv) {
             std::sscanf(w, "%lf-%lf", &call_from, &call_to); psprecomp::set_runtime_pre_chained_call_hook(&count_call);
         }
         if (const char *w = std::getenv("SCE_WALL")) { std::sscanf(w, "%f,%f", &wall_x0, &wall_x1); psprecomp::set_runtime_pre_chained_call_hook(&show_wall); }
+        if (std::getenv("SCE_PAWN")) psprecomp::set_runtime_pre_chained_call_hook(&show_pawn);
         if (std::getenv("SCE_COUNT")) psprecomp::set_runtime_pre_chained_call_hook(&count_walls);
         if (std::getenv("SCE_ZONE")) psprecomp::set_runtime_pre_chained_call_hook(&show_zone);
         vcs::display_window_start(); vcs::install_display_heartbeat(); vcs::install_starvation_preemption();
         if (std::getenv("SCE_WATCH")) std::thread(watch, &runtime).detach();
         const char *limit = std::getenv("PSPRECOMP_MAX_DISPATCHES");
-        runtime.run(elf.runtime_entry(), limit ? std::strtoull(limit, nullptr, 0) : 4'000'000'000ull);
+        runtime.run(elf.runtime_entry(), limit ? std::strtoull(limit, nullptr, 0) : ~0ull);
         std::cerr << "[stop] " << runtime.stop_reason() << "\n";
         runtime.report_hle_histogram();
         vcs::audio_output_shutdown(); vcs::display_window_shutdown(); vcs::shutdown_ge_gpu_backend();

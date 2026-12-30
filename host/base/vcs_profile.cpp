@@ -57,9 +57,13 @@ namespace vcs { extern std::uint32_t (*scripted_buttons)(); }
 namespace vcs {
 // Set by main.cpp: true while the game swaps buffers in a loop that must not be paced.
 bool (*sce_swap_is_free)(psprecomp::Runtime &) = nullptr;
+// Set by main.cpp: the shortest time between two buffer swaps in microseconds, or 0 for the game's own pace.
+std::uint64_t (*sce_frame_period)() = nullptr;
+// Set by main.cpp: true when a sceKernelDelayThread is the game holding itself to 30 frames a second.
+bool (*sce_is_frame_delay)(const psprecomp::AllegrexContext &) = nullptr;
 // The game doesn't read the buttons while it reloads a level's graphics behind a black picture.
 // Start or Select on the first frame after that opens a menu page that never appears: Start leaves
-// the picture black and Select crashes the game. After such a pause in reading (in vblanks) both
+// the picture black and Select crashes the game. After such a pause in reading (in frames of 1/30 s) both
 // are held back until a few frames have been drawn; a button still down then works as usual.
 static std::uint64_t sce_last_button_read = 0u, sce_menu_buttons_from = 0u;
 static constexpr std::uint64_t kReadPause = 10u, kMenuButtonHoldoff = 15u;
@@ -1319,6 +1323,11 @@ struct ControllerState {
 };
 ControllerState controller_state{};
 std::uint64_t display_vblank_index{};
+// Counts like display_vblank_index at the game's own pace, and in frames of 1/30 s at higher frame rates.
+constexpr std::uint64_t kSteadyFrame = 33'333u;
+std::uint64_t steady_time{};
+std::uint64_t steady_index() { return steady_time / kSteadyFrame; }
+bool swap_is_waiting{};      // wait_vblank was called for a buffer swap
 // Splinter Cell's gameplay loop swaps buffers without ever waiting for vblank.
 // A swap with no wait since the previous swap therefore acts as the wait.
 bool display_waited_since_swap{};
@@ -1435,7 +1444,7 @@ void dump_ram_if_requested(const psprecomp::GuestMemory &memory) {
 }
 
 bool controller_pulse_active(const ControllerPulseConfig &pulse) {
-    return display_vblank_index >= pulse.start_vblank && display_vblank_index <= pulse.end_vblank &&
+    return steady_index() >= pulse.start_vblank && steady_index() <= pulse.end_vblank &&
            (pulse.buttons != 0u || pulse.has_lx || pulse.has_ly);
 }
 
@@ -1450,9 +1459,9 @@ std::uint32_t effective_controller_buttons() {
     // validation runs reproducible whether or not a window is open.
     std::uint32_t buttons = controller_state.buttons | display_window_buttons();
     if (!settings_visible()) buttons |= pulse_buttons();
-    if (display_vblank_index > sce_last_button_read + kReadPause) sce_menu_buttons_from = display_vblank_index + kMenuButtonHoldoff;
-    sce_last_button_read = display_vblank_index;
-    if (display_vblank_index < sce_menu_buttons_from)
+    if (steady_index() > sce_last_button_read + kReadPause) sce_menu_buttons_from = steady_index() + kMenuButtonHoldoff;
+    sce_last_button_read = steady_index();
+    if (steady_index() < sce_menu_buttons_from)
         buttons &= ~0x9u;   // Start, Select
     return buttons;
 }
@@ -4231,6 +4240,9 @@ void write_diag_line(const std::ostringstream &line) {
 //
 // PSPRECOMP_FRAME_LIMIT=0 disables it, which is what performance measurement
 // needs -- with the limiter on, frame_us just reads back the target period.
+bool pace_anchored = false;      // real and guest time last matched here
+std::chrono::steady_clock::time_point pace_wall_anchor{};
+std::uint64_t pace_guest_anchor = 0u;
 void limit_frame_rate() {
     static const bool enabled = [] {
         const char *text = std::getenv("PSPRECOMP_FRAME_LIMIT");
@@ -4238,11 +4250,10 @@ void limit_frame_rate() {
     }();
     if (!enabled) return;
 
-    static bool anchored = false;
-    static std::chrono::steady_clock::time_point wall_anchor{};
-    static std::uint64_t guest_anchor = 0u;
-    if (!anchored) {
-        anchored = true;
+    auto &wall_anchor = pace_wall_anchor;
+    auto &guest_anchor = pace_guest_anchor;
+    if (!pace_anchored) {
+        pace_anchored = true;
         wall_anchor = std::chrono::steady_clock::now();
         guest_anchor = virtual_time_us;
         return;
@@ -5983,7 +5994,7 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
         });
 
     auto delay_thread = [](psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {
-        (void)delay_current_thread(rt, ctx, ctx.gpr[4]);
+        (void)delay_current_thread(rt, ctx, sce_is_frame_delay && sce_is_frame_delay(ctx) ? 1u : ctx.gpr[4]);
     };
     runtime.register_hle("ThreadManForUser", 0xCEADEB47u, delay_thread);
     runtime.register_hle("ThreadManForUser", 0x68DA9E36u, delay_thread);
@@ -6943,9 +6954,11 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
             set_success(ctx);
             const bool waited = std::exchange(display_waited_since_swap, false);
             const bool free_swap = sce_swap_is_free && sce_swap_is_free(rt);
-            if (free_swap) sce_menu_buttons_from = display_vblank_index + kMenuButtonHoldoff;
+            if (free_swap) sce_menu_buttons_from = steady_index() + kMenuButtonHoldoff;
             if (!waited && address != 0u && display_swap_wait && !free_swap) {
+                swap_is_waiting = true;
                 display_swap_wait(rt, ctx);
+                swap_is_waiting = false;
                 display_waited_since_swap = false;
             }
         });
@@ -6991,6 +7004,10 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
         // wait only here before framebuffer presentation and vblank callbacks.
         if (!ge_async_wait_idle(rt)) return;
         ++display_vblank_index;
+        const std::uint64_t frame_period = swap_is_waiting && sce_frame_period ? sce_frame_period() : 0u;
+        static std::uint64_t steady_from = 0u;
+        steady_time += frame_period == 0u ? kSteadyFrame : std::min(kSteadyFrame, virtual_time_us - std::min(virtual_time_us, steady_from));
+        steady_from = virtual_time_us;
         display_waited_since_swap = true;
         vcs::audio_output_advance(virtual_time_us);
         report_realtime_speed_if_requested();
@@ -7127,7 +7144,7 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
             display_state.buffer_width,
             display_state.pixel_format,
         };
-        gl_vblank(rt.memory(), display_state.frame_buffer, display_vblank_index);
+        gl_vblank(rt.memory(), display_state.frame_buffer, steady_index());
         capture_frame_if_requested(rt.memory(), displayed);
         dump_ram_if_requested(rt.memory());
         ge_gpu_backend_set_display_framebuffer(display_state.frame_buffer);
@@ -7199,13 +7216,22 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
         }
         static const std::uint64_t stop_vblank =
             parse_environment_u64("PSPRECOMP_STOP_VBLANK");
-        if (stop_vblank != 0u && display_vblank_index >= stop_vblank) {
+        if (stop_vblank != 0u && steady_index() >= stop_vblank) {
             ctx.set_gpr(2, 0u);
             rt.stop("VBlank diagnostic stop at " + std::to_string(display_vblank_index));
             return;
         }
         const std::uint64_t period = virtual_vblank_period_us();
-        const std::uint32_t delay = static_cast<std::uint32_t>(period - (virtual_time_us % period));
+        std::uint32_t delay = static_cast<std::uint32_t>(period - (virtual_time_us % period));
+        bool screen_refreshed = true;
+        if (frame_period != 0u) {
+            // One frame period after the previous swap; a late frame is shown at once and the next counts from it.
+            static std::uint64_t next_swap = 0u, last_refresh = 0u;
+            next_swap = std::max(next_swap + frame_period, virtual_time_us + 1u);
+            if (next_swap > virtual_time_us + frame_period) next_swap = virtual_time_us + frame_period;
+            delay = static_cast<std::uint32_t>(next_swap - virtual_time_us);
+            screen_refreshed = std::exchange(last_refresh, next_swap / period) != next_swap / period;   // the PSP's screen stays at 60 Hz
+        }
         const auto current = thread_table.threads.find(thread_table.current_uid);
         if (current == thread_table.threads.end()) {
             ctx.set_gpr(2, 0x80020198u);
@@ -7213,7 +7239,7 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
         }
 
         const auto interrupt = sub_interrupts.find(sub_interrupt_key(30u, 15u));
-        if (interrupt == sub_interrupts.end() || !interrupt->second.enabled || interrupt->second.handler == 0u) {
+        if (!screen_refreshed || interrupt == sub_interrupts.end() || !interrupt->second.enabled || interrupt->second.handler == 0u) {
             (void)delay_current_thread(rt, ctx, delay);
             return;
         }
@@ -9507,7 +9533,15 @@ namespace {
 std::uint64_t starvation_tick_microseconds = 1u;
 
 void vcs_starvation_tick(psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) {
-    virtual_time_us += starvation_tick_microseconds;
+    // Above the game's own frame rate the estimate must not hold back a computer that is faster: guest time
+    // then follows real time, up to the same amount per tick.
+    std::uint64_t credit = starvation_tick_microseconds;
+    if (pace_anchored && sce_frame_period && sce_frame_period() != 0u) {
+        const auto real = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - pace_wall_anchor).count();
+        const std::int64_t ahead = real - static_cast<std::int64_t>(virtual_time_us - pace_guest_anchor);
+        credit = static_cast<std::uint64_t>(std::clamp<std::int64_t>(ahead, 1, static_cast<std::int64_t>(credit)));
+    }
+    virtual_time_us += credit;
     promote_expired_delays();
 
     const auto current = thread_table.threads.find(thread_table.current_uid);
@@ -9523,6 +9557,8 @@ void vcs_starvation_tick(psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) 
 }
 
 } // namespace
+
+std::uint64_t sce_guest_time_us() { return virtual_time_us; }
 
 void report_disc_read_stats() {
     const std::uint64_t total =

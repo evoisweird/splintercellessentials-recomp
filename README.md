@@ -29,7 +29,9 @@ After changing only `host/`, the same script compiles just what changed.
 
 The graphics card (OpenGL 4.5) draws at the smallest multiple of 480x272 that fills the window, up to 8x;
 `SCE_GL_SCALE=N` fixes the multiple. In a window wider than 16:9 the game shows more of the scene at
-the sides, up to 32:9; Settings has the aspect ratio and resolution. Without OpenGL 4.5 the game falls back to the CPU renderer.
+the sides, up to 32:9; Settings has the aspect ratio and resolution.
+Settings also has the frame rate (30, 60, 120, 144 or unlimited) and a frame rate counter. 30 is the original pace; the
+game runs at the same speed at every rate, only smoother. Videos stay at their own 30. Without OpenGL 4.5 the game falls back to the CPU renderer.
 Keys are listed at the top of `play.sh`. The log is `logs/play.txt`.
 
 **Your save is `host/SAVEDATA/`.** It is not in this repository, so back it up separately.
@@ -56,7 +58,7 @@ Keys are listed at the top of `play.sh`. The log is `logs/play.txt`.
   two-player maps). Each becomes its own executable, and one starts the other.
 - Level walls are GE Bezier patches. The game swaps buffers without waiting for vblank, so the host paces it.
 - Saving and loading reread the level in an unpaced loop. The sound mixer skips that backlog, and
-  Start and Select are held back for 15 vblanks after it (the game breaks if they're down on the first frame).
+  Start and Select are held back for half a second after it (the game breaks if they're down on the first frame).
 - Late sound buffers (under 20 ms) join the previous one; restarting the stream instead is heard as crackle.
 - Quit Game in a mission closes the program. On a PSP it returns to the menu.
 - The game copies its loading pictures straight into video memory, so the OpenGL renderer looks for changes there.
@@ -69,6 +71,11 @@ Keys are listed at the top of `play.sh`. The log is `logs/play.txt`.
 - Wide windows: `perspective()` in `host/main.cpp` widens the projection of the cameras `UGameEngine::Draw` makes; what
   the game leaves out as invisible follows from it. `fit_wide()` in `host/gl_renderer.cpp` puts HUD and menus in the
   middle. Tests: `SCE_WINDOW=3440x1440` sets the window size, `SCE_GL_STEP_ALL=1` with `SCE_GL_STEP` lists every draw.
+- Frame rate: the main loop waits until 1/30 s has passed, then for vblank. Above 30, `main.cpp` skips that wait, the
+  buffer swap paces the game (`sce_frame_period` in `vcs_profile.cpp`), and `exact_clock()`/`exact_tick()` replace the
+  engine's float clock, too coarse for short steps. Guest time then follows real time instead of an estimate of the
+  PSP's CPU, which would cap missions near 130. Test times (`SCE_KEYS`, `PSPRECOMP_STOP_VBLANK`) count 1/30 s at every
+  rate. Sliding along obstacles depends a little on the step length, as in any Unreal game. `SCE_PAWN=1` logs Sam's physics.
 - `scripts/glcompare.sh` draws the same frames with both renderers and compares them. `SCE_GL_STEP=VBLANK`
   names the first draws that differ.
 - CPU renderer: use two thirds of the CPU threads for drawing; using all of them makes frames stall.

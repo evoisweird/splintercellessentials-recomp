@@ -1,6 +1,6 @@
 diff -ruN a/host/base/audio_output.cpp b/host/base/audio_output.cpp
---- a/host/base/audio_output.cpp	2026-12-29 19:53:52.018362316 -0600
-+++ b/host/base/audio_output.cpp	2026-12-29 19:53:52.020499450 -0600
+--- a/host/base/audio_output.cpp	2026-12-29 20:47:39.633381571 -0600
++++ b/host/base/audio_output.cpp	2026-12-29 20:47:39.635916117 -0600
 @@ -53,6 +53,10 @@
  constexpr std::size_t kRingFrames = kSampleRate * 2u;
  constexpr std::size_t kGuestChannels = 9u;
@@ -45,8 +45,8 @@ diff -ruN a/host/base/audio_output.cpp b/host/base/audio_output.cpp
               << " submit_avg_us=" << average_submit_us
               << " submit_max_us=" << state.submit_cpu_max_ns / 1000u << "\n";
 diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
---- a/host/base/ge_renderer.cpp	2026-12-29 19:53:52.018877241 -0600
-+++ b/host/base/ge_renderer.cpp	2026-12-29 19:53:52.021367636 -0600
+--- a/host/base/ge_renderer.cpp	2026-12-29 20:47:39.633982096 -0600
++++ b/host/base/ge_renderer.cpp	2026-12-29 20:47:39.637125261 -0600
 @@ -1,5 +1,6 @@
  #include "ge_renderer.hpp"
  #include "ge_gpu_backend.hpp"
@@ -355,8 +355,8 @@ diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
      //
      // Ported from ThirteenAG's WidescreenFixesPack, plugin
 diff -ruN a/host/base/ge_renderer.hpp b/host/base/ge_renderer.hpp
---- a/host/base/ge_renderer.hpp	2026-12-29 19:53:52.018988159 -0600
-+++ b/host/base/ge_renderer.hpp	2026-12-29 19:53:52.021477422 -0600
+--- a/host/base/ge_renderer.hpp	2026-12-29 20:47:39.634115636 -0600
++++ b/host/base/ge_renderer.hpp	2026-12-29 20:47:39.637250245 -0600
 @@ -91,6 +91,11 @@
  // persistent matrix state. Returns false only when the guest stream is malformed.
  // Vertex formats not implemented by this checkpoint are skipped while still
@@ -370,8 +370,8 @@ diff -ruN a/host/base/ge_renderer.hpp b/host/base/ge_renderer.hpp
                           const std::array<std::uint32_t, 256> &commands,
                           const GeTransformState &transform,
 diff -ruN a/host/base/vcs_media_decoder.cpp b/host/base/vcs_media_decoder.cpp
---- a/host/base/vcs_media_decoder.cpp	2026-12-29 19:53:52.019231254 -0600
-+++ b/host/base/vcs_media_decoder.cpp	2026-12-29 19:53:52.021860449 -0600
+--- a/host/base/vcs_media_decoder.cpp	2026-12-29 20:47:39.634388497 -0600
++++ b/host/base/vcs_media_decoder.cpp	2026-12-29 20:47:39.637776059 -0600
 @@ -208,7 +208,7 @@
  namespace {
  
@@ -403,8 +403,8 @@ diff -ruN a/host/base/vcs_media_decoder.cpp b/host/base/vcs_media_decoder.cpp
      state.diag = diag;
      if (diag) std::fprintf(stderr, "[pmf-audio] elementary=%zu bytes\n", state.stream.size());
 diff -ruN a/host/base/vcs_media_decoder.hpp b/host/base/vcs_media_decoder.hpp
---- a/host/base/vcs_media_decoder.hpp	2026-12-29 19:53:52.019251803 -0600
-+++ b/host/base/vcs_media_decoder.hpp	2026-12-29 19:53:52.021888151 -0600
+--- a/host/base/vcs_media_decoder.hpp	2026-12-29 20:47:39.634410308 -0600
++++ b/host/base/vcs_media_decoder.hpp	2026-12-29 20:47:39.637817216 -0600
 @@ -66,7 +66,8 @@
      PmfAudioDecoder(PmfAudioDecoder &&) noexcept;
      PmfAudioDecoder &operator=(PmfAudioDecoder &&) noexcept;
@@ -416,8 +416,8 @@ diff -ruN a/host/base/vcs_media_decoder.hpp b/host/base/vcs_media_decoder.hpp
      [[nodiscard]] bool is_open() const noexcept;
      void close() noexcept;
 diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
---- a/host/base/vcs_profile.cpp	2026-12-29 19:53:52.019298500 -0600
-+++ b/host/base/vcs_profile.cpp	2026-12-29 19:53:52.022062708 -0600
+--- a/host/base/vcs_profile.cpp	2026-12-29 20:47:39.634460932 -0600
++++ b/host/base/vcs_profile.cpp	2026-12-29 20:47:39.637990080 -0600
 @@ -3,12 +3,14 @@
  #include "audio_output.hpp"
  #include "display_window.hpp"
@@ -433,7 +433,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
  #include "vcs_project2dfx.hpp"
  
  #include "psprecomp/common.hpp"
-@@ -51,7 +53,16 @@
+@@ -51,7 +53,20 @@
  void set_runtime_post_import_hook(RuntimePostImportHook hook) noexcept;
  }
  
@@ -441,16 +441,32 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
  namespace vcs {
 +// Set by main.cpp: true while the game swaps buffers in a loop that must not be paced.
 +bool (*sce_swap_is_free)(psprecomp::Runtime &) = nullptr;
++// Set by main.cpp: the shortest time between two buffer swaps in microseconds, or 0 for the game's own pace.
++std::uint64_t (*sce_frame_period)() = nullptr;
++// Set by main.cpp: true when a sceKernelDelayThread is the game holding itself to 30 frames a second.
++bool (*sce_is_frame_delay)(const psprecomp::AllegrexContext &) = nullptr;
 +// The game doesn't read the buttons while it reloads a level's graphics behind a black picture.
 +// Start or Select on the first frame after that opens a menu page that never appears: Start leaves
-+// the picture black and Select crashes the game. After such a pause in reading (in vblanks) both
++// the picture black and Select crashes the game. After such a pause in reading (in frames of 1/30 s) both
 +// are held back until a few frames have been drawn; a button still down then works as usual.
 +static std::uint64_t sce_last_button_read = 0u, sce_menu_buttons_from = 0u;
 +static constexpr std::uint64_t kReadPause = 10u, kMenuButtonHoldoff = 15u;
  static std::filesystem::path sce_resolve(const psprecomp::Runtime &runtime, const std::string &psp_path);
  
  namespace {
-@@ -1341,9 +1352,9 @@
+@@ -1308,6 +1323,11 @@
+ };
+ ControllerState controller_state{};
+ std::uint64_t display_vblank_index{};
++// Counts like display_vblank_index at the game's own pace, and in frames of 1/30 s at higher frame rates.
++constexpr std::uint64_t kSteadyFrame = 33'333u;
++std::uint64_t steady_time{};
++std::uint64_t steady_index() { return steady_time / kSteadyFrame; }
++bool swap_is_waiting{};      // wait_vblank was called for a buffer swap
+ // Splinter Cell's gameplay loop swaps buffers without ever waiting for vblank.
+ // A swap with no wait since the previous swap therefore acts as the wait.
+ bool display_waited_since_swap{};
+@@ -1341,9 +1361,9 @@
      return end != text && *end == '\0' ? static_cast<std::uint64_t>(value) : fallback;
  }
  
@@ -463,7 +479,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
          constexpr std::array<const char *, 8> suffixes{"", "2", "3", "4", "5", "6", "7", "8"};
          for (std::size_t index = 0; index < values.size(); ++index) {
              const std::string suffix = suffixes[index];
-@@ -1367,6 +1378,15 @@
+@@ -1367,6 +1387,15 @@
                  value.has_ly = true;
              }
          }
@@ -479,7 +495,12 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
          return values;
      }();
      return configs;
-@@ -1419,13 +1439,21 @@
+@@ -1415,17 +1444,25 @@
+ }
+ 
+ bool controller_pulse_active(const ControllerPulseConfig &pulse) {
+-    return display_vblank_index >= pulse.start_vblank && display_vblank_index <= pulse.end_vblank &&
++    return steady_index() >= pulse.start_vblank && steady_index() <= pulse.end_vblank &&
             (pulse.buttons != 0u || pulse.has_lx || pulse.has_ly);
  }
  
@@ -497,14 +518,14 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
 -        if (controller_pulse_active(pulse)) buttons |= pulse.buttons;
 -    }
 +    if (!settings_visible()) buttons |= pulse_buttons();
-+    if (display_vblank_index > sce_last_button_read + kReadPause) sce_menu_buttons_from = display_vblank_index + kMenuButtonHoldoff;
-+    sce_last_button_read = display_vblank_index;
-+    if (display_vblank_index < sce_menu_buttons_from)
++    if (steady_index() > sce_last_button_read + kReadPause) sce_menu_buttons_from = steady_index() + kMenuButtonHoldoff;
++    sce_last_button_read = steady_index();
++    if (steady_index() < sce_menu_buttons_from)
 +        buttons &= ~0x9u;   // Start, Select
      return buttons;
  }
  
-@@ -2483,7 +2511,13 @@
+@@ -2483,7 +2520,13 @@
          return (sample_frames * 1000000ull) / rate;
      };
      std::uint64_t start = channel.queue_anchor_us + elapsed_us(channel.queued_frames);
@@ -519,7 +540,33 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
          // Either the first buffer of a stream, or the guest fell far enough
          // behind that the queue really did drain.  Both are genuine
          // discontinuities: restart the anchor here.
-@@ -4254,6 +4288,7 @@
+@@ -4197,6 +4240,9 @@
+ //
+ // PSPRECOMP_FRAME_LIMIT=0 disables it, which is what performance measurement
+ // needs -- with the limiter on, frame_us just reads back the target period.
++bool pace_anchored = false;      // real and guest time last matched here
++std::chrono::steady_clock::time_point pace_wall_anchor{};
++std::uint64_t pace_guest_anchor = 0u;
+ void limit_frame_rate() {
+     static const bool enabled = [] {
+         const char *text = std::getenv("PSPRECOMP_FRAME_LIMIT");
+@@ -4204,11 +4250,10 @@
+     }();
+     if (!enabled) return;
+ 
+-    static bool anchored = false;
+-    static std::chrono::steady_clock::time_point wall_anchor{};
+-    static std::uint64_t guest_anchor = 0u;
+-    if (!anchored) {
+-        anchored = true;
++    auto &wall_anchor = pace_wall_anchor;
++    auto &guest_anchor = pace_guest_anchor;
++    if (!pace_anchored) {
++        pace_anchored = true;
+         wall_anchor = std::chrono::steady_clock::now();
+         guest_anchor = virtual_time_us;
+         return;
+@@ -4254,6 +4299,7 @@
  bool execute_ge_list(psprecomp::Runtime &runtime, GeListRecord &list,
                       std::vector<GuestCallbackInvocation> &callbacks,
                       const std::atomic<std::uint32_t> *async_stall = nullptr) {
@@ -527,7 +574,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
      constexpr std::uint64_t kMaximumCommandsPerRun = 4'000'000u;
      const bool time_ge = frame_time_diag_enabled();
      const bool ge_histogram = ge_histogram_diag_enabled();
-@@ -4369,6 +4404,19 @@
+@@ -4369,6 +4415,19 @@
          case kGeCommandIndexAddress:
              ge_state.index_address = ge_relative_address(data);
              break;
@@ -547,7 +594,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
          case kGeCommandPrimitive: {
              if (ge_histogram) ++list.primitive_commands;
              const std::uint32_t draw_vertex_address = ge_state.vertex_address;
-@@ -4510,8 +4558,32 @@
+@@ -4510,8 +4569,32 @@
                                << ge_state.transform.world[10] << ',' << ge_state.transform.world[11]
                                << " viewT=" << ge_state.transform.view[9] << ','
                                << ge_state.transform.view[10] << ',' << ge_state.transform.view[11]
@@ -582,7 +629,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
                      std::cerr.unsetf(std::ios::floatfield);
                  }
              }
-@@ -4554,7 +4626,10 @@
+@@ -4554,7 +4637,10 @@
                  ge_execution_stop(runtime, "GE BBOX failed at " + psprecomp::hex32(op_pc) + ": " + bbox_error);
                  return false;
              }
@@ -594,7 +641,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
              ge_state.vertex_address = result.next_vertex_address;
              ge_state.index_address = result.next_index_address;
              break;
-@@ -5357,6 +5432,7 @@
+@@ -5357,6 +5443,7 @@
          chained_diagnostics ? &vcs_post_chained_call_hook : nullptr);
      reset_frame_capture();
      psprecomp::set_runtime_thread_identity(0, "module_start");
@@ -602,26 +649,83 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
      runtime.register_function(0x00000000u, &vcs_module_thread_return, "psp_thread_return");
      runtime.register_function(0x00000004u, &vcs_interrupt_return, "psp_interrupt_return");
      runtime.register_hle("SysMemUserForUser", 0x7591C7DBu,
-@@ -6866,7 +6942,9 @@
+@@ -5907,7 +5994,7 @@
+         });
+ 
+     auto delay_thread = [](psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {
+-        (void)delay_current_thread(rt, ctx, ctx.gpr[4]);
++        (void)delay_current_thread(rt, ctx, sce_is_frame_delay && sce_is_frame_delay(ctx) ? 1u : ctx.gpr[4]);
+     };
+     runtime.register_hle("ThreadManForUser", 0xCEADEB47u, delay_thread);
+     runtime.register_hle("ThreadManForUser", 0x68DA9E36u, delay_thread);
+@@ -6866,8 +6953,12 @@
              }
              set_success(ctx);
              const bool waited = std::exchange(display_waited_since_swap, false);
 -            if (!waited && address != 0u && display_swap_wait) {
 +            const bool free_swap = sce_swap_is_free && sce_swap_is_free(rt);
-+            if (free_swap) sce_menu_buttons_from = display_vblank_index + kMenuButtonHoldoff;
++            if (free_swap) sce_menu_buttons_from = steady_index() + kMenuButtonHoldoff;
 +            if (!waited && address != 0u && display_swap_wait && !free_swap) {
++                swap_is_waiting = true;
                  display_swap_wait(rt, ctx);
++                swap_is_waiting = false;
                  display_waited_since_swap = false;
              }
-@@ -7049,6 +7127,7 @@
+         });
+@@ -6913,6 +7004,10 @@
+         // wait only here before framebuffer presentation and vblank callbacks.
+         if (!ge_async_wait_idle(rt)) return;
+         ++display_vblank_index;
++        const std::uint64_t frame_period = swap_is_waiting && sce_frame_period ? sce_frame_period() : 0u;
++        static std::uint64_t steady_from = 0u;
++        steady_time += frame_period == 0u ? kSteadyFrame : std::min(kSteadyFrame, virtual_time_us - std::min(virtual_time_us, steady_from));
++        steady_from = virtual_time_us;
+         display_waited_since_swap = true;
+         vcs::audio_output_advance(virtual_time_us);
+         report_realtime_speed_if_requested();
+@@ -7049,6 +7144,7 @@
              display_state.buffer_width,
              display_state.pixel_format,
          };
-+        gl_vblank(rt.memory(), display_state.frame_buffer, display_vblank_index);
++        gl_vblank(rt.memory(), display_state.frame_buffer, steady_index());
          capture_frame_if_requested(rt.memory(), displayed);
          dump_ram_if_requested(rt.memory());
          ge_gpu_backend_set_display_framebuffer(display_state.frame_buffer);
-@@ -7187,7 +7266,7 @@
+@@ -7120,13 +7216,22 @@
+         }
+         static const std::uint64_t stop_vblank =
+             parse_environment_u64("PSPRECOMP_STOP_VBLANK");
+-        if (stop_vblank != 0u && display_vblank_index >= stop_vblank) {
++        if (stop_vblank != 0u && steady_index() >= stop_vblank) {
+             ctx.set_gpr(2, 0u);
+             rt.stop("VBlank diagnostic stop at " + std::to_string(display_vblank_index));
+             return;
+         }
+         const std::uint64_t period = virtual_vblank_period_us();
+-        const std::uint32_t delay = static_cast<std::uint32_t>(period - (virtual_time_us % period));
++        std::uint32_t delay = static_cast<std::uint32_t>(period - (virtual_time_us % period));
++        bool screen_refreshed = true;
++        if (frame_period != 0u) {
++            // One frame period after the previous swap; a late frame is shown at once and the next counts from it.
++            static std::uint64_t next_swap = 0u, last_refresh = 0u;
++            next_swap = std::max(next_swap + frame_period, virtual_time_us + 1u);
++            if (next_swap > virtual_time_us + frame_period) next_swap = virtual_time_us + frame_period;
++            delay = static_cast<std::uint32_t>(next_swap - virtual_time_us);
++            screen_refreshed = std::exchange(last_refresh, next_swap / period) != next_swap / period;   // the PSP's screen stays at 60 Hz
++        }
+         const auto current = thread_table.threads.find(thread_table.current_uid);
+         if (current == thread_table.threads.end()) {
+             ctx.set_gpr(2, 0x80020198u);
+@@ -7134,7 +7239,7 @@
+         }
+ 
+         const auto interrupt = sub_interrupts.find(sub_interrupt_key(30u, 15u));
+-        if (interrupt == sub_interrupts.end() || !interrupt->second.enabled || interrupt->second.handler == 0u) {
++        if (!screen_refreshed || interrupt == sub_interrupts.end() || !interrupt->second.enabled || interrupt->second.handler == 0u) {
+             (void)delay_current_thread(rt, ctx, delay);
+             return;
+         }
+@@ -7187,7 +7292,7 @@
              }
              savedata_utility = SavedataUtilityState{UtilityStatus::Init, parameter, false};
              rt.memory().store32(parameter + kUtilityCommonResultOffset, 0u);
@@ -630,7 +734,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
                  std::cerr << "[hle] savedata init mode=" << rt.memory().load32(parameter + kSavedataModeOffset)
                            << " game=" << read_fixed_string(rt.memory(), parameter + kSavedataGameNameOffset, 13u)
                            << " save=" << read_fixed_string(rt.memory(), parameter + kSavedataSaveNameOffset, 20u)
-@@ -7209,7 +7288,7 @@
+@@ -7209,7 +7314,7 @@
                  rt.memory().store32(savedata_utility.parameter_address + kUtilityCommonResultOffset, result);
                  savedata_utility.operation_complete = true;
                  savedata_utility.status = UtilityStatus::Quit;
@@ -639,7 +743,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
                      std::cerr << "[hle] savedata operation result=0x" << std::hex << std::uppercase << result
                                << std::nouppercase << std::dec << "\n";
                  }
-@@ -9125,7 +9204,9 @@
+@@ -9125,7 +9230,9 @@
                      if (parsed) {
                          if (const auto *disc_file = find_virtual_disc_file(
                                  static_cast<std::uint32_t>(raw_lbn), raw_size)) {
@@ -650,3 +754,29 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
                              if (stream) {
                                  const auto fd = file_table.next_fd++;
                                  file_table.files.emplace(fd, std::move(stream));
+@@ -9426,7 +9533,15 @@
+ std::uint64_t starvation_tick_microseconds = 1u;
+ 
+ void vcs_starvation_tick(psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) {
+-    virtual_time_us += starvation_tick_microseconds;
++    // Above the game's own frame rate the estimate must not hold back a computer that is faster: guest time
++    // then follows real time, up to the same amount per tick.
++    std::uint64_t credit = starvation_tick_microseconds;
++    if (pace_anchored && sce_frame_period && sce_frame_period() != 0u) {
++        const auto real = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - pace_wall_anchor).count();
++        const std::int64_t ahead = real - static_cast<std::int64_t>(virtual_time_us - pace_guest_anchor);
++        credit = static_cast<std::uint64_t>(std::clamp<std::int64_t>(ahead, 1, static_cast<std::int64_t>(credit)));
++    }
++    virtual_time_us += credit;
+     promote_expired_delays();
+ 
+     const auto current = thread_table.threads.find(thread_table.current_uid);
+@@ -9443,6 +9558,8 @@
+ 
+ } // namespace
+ 
++std::uint64_t sce_guest_time_us() { return virtual_time_us; }
++
+ void report_disc_read_stats() {
+     const std::uint64_t total =
+         disc_read_stats.bytes_from_files + disc_read_stats.bytes_zero_filled;

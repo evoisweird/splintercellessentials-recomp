@@ -286,6 +286,13 @@ void show(unsigned fbo, int x, int y, int w, int h, float ratio) {
         gl.Disable(GL_SCISSOR_TEST); gl.ColorMask(1, 1, 1, 1); gl.ClearNamedFramebufferfv(0, GL_COLOR, 0, black);
         gl.BlitNamedFramebuffer(fbo, 0, x, y, x + w, y + h, dx, dy + dh, dx + dw, dy, GL_COLOR_BUFFER_BIT, dw == w && dh == h ? GL_NEAREST : GL_LINEAR);
     }
+    if (wh > 0) {
+        gl.Enable(GL_SCISSOR_TEST); gl.ColorMask(1, 1, 1, 1);
+        draw_fps_counter(wh, frames_shown, [&](int fx, int fy, int fw, int fh, std::uint32_t rgb) {
+            const float c[4]{static_cast<float>(rgb >> 16 & 255u) / 255, static_cast<float>(rgb >> 8 & 255u) / 255, static_cast<float>(rgb & 255u) / 255, 1};
+            gl.Scissor(fx, wh - fy - fh, fw, fh); gl.ClearNamedFramebufferfv(0, GL_COLOR, 0, c); });
+        gl.Disable(GL_SCISSOR_TEST);
+    }
     // SCE_GL_WINDOW=N: every Nth picture exactly as it lands in the window, into SCE_GL_SHOTS
     static const int each = [] { const char *t = std::getenv("SCE_GL_WINDOW"); return t && std::getenv("SCE_GL_SHOTS") ? std::atoi(t) : 0; }();
     if (each > 0 && frame_number % static_cast<unsigned>(each) == 0u) {

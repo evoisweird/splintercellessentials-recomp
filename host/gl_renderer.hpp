@@ -34,6 +34,7 @@ void gl_stop() noexcept;
 void gl_set_size(int scale, int aspect);        // scale 0: match the window; aspect as in Settings. SCE_GL_SCALE wins
 float gl_wide() noexcept;                       // how much wider than the PSP's 480:272 the picture is, 1 or more
 bool gl_present_surface(std::uint32_t address); // false: nothing drawn there
+extern std::uint64_t frames_shown;              // new pictures so far, for the frame rate counter
 void gl_present_rgba(std::span<const std::byte> rgba, std::uint32_t w, std::uint32_t h);
 // Drawing side (gl_submit.inc)
 bool gl_active() noexcept;
