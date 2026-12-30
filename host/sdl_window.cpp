@@ -1,4 +1,5 @@
 // Window, keyboard and gamepad for Linux (SDL2). Everything runs on the game thread, once per frame.
+#include <thread>
 #include "base/display_window.hpp"
 #include "gl_renderer.hpp"
 #include "settings.hpp"
@@ -103,6 +104,8 @@ bool display_window_enabled() {
     static const bool enabled = [] { const char *t = std::getenv("PSPRECOMP_WINDOW"); return t && std::string(t) != "0"; }();
     return enabled;
 }
+bool restart = false;
+bool display_window_needs_restart() { return restart; }
 void display_window_start() {
     if (!display_window_enabled() || window) return;
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "0");
@@ -113,7 +116,16 @@ void display_window_start() {
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE); SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0); }
     window = SDL_CreateWindow("Splinter Cell Essentials", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w, h, SDL_WINDOW_RESIZABLE | (gl_wanted() ? SDL_WINDOW_OPENGL : 0));
     if (window && gl_wanted() && gl_start(window)) { if (std::getenv("SCE_WINDOW")) return; if (settings().full_screen) full_screen(true); else window_shape(settings().aspect); return; }
-    if (gl_wanted()) {      // no OpenGL 4.5 here: a plain window and the CPU renderer
+    if (gl_wanted() && !std::getenv("SCE_SOFTWARE_GL")) {
+        // No OpenGL 4.5 here, as in many virtual machines. Mesa can do it on the processor, several times faster than
+        // our CPU renderer; it only looks at these when it is loaded, so the program has to start again.
+        std::cerr << "[window] no OpenGL 4.5 on this graphics card, trying Mesa's software OpenGL\n";
+        setenv("SCE_SOFTWARE_GL", "1", 1); setenv("LIBGL_ALWAYS_SOFTWARE", "1", 1); setenv("GALLIUM_DRIVER", "llvmpipe", 1);
+        if (window) SDL_DestroyWindow(window);
+        window = nullptr; SDL_Quit(); restart = true; return;
+    }
+    if (gl_wanted()) {      // not even that: a plain window and the CPU renderer, with two thirds of the processor's threads
+        setenv("PSPRECOMP_RASTER_THREADS", std::to_string(std::max(1u, std::thread::hardware_concurrency() * 2u / 3u)).c_str(), 1);
         std::cerr << "[window] OpenGL is not available, using the CPU renderer\n";
         if (window) SDL_DestroyWindow(window);
         window = SDL_CreateWindow("Splinter Cell Essentials", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 480 * scale, 272 * scale, SDL_WINDOW_RESIZABLE);

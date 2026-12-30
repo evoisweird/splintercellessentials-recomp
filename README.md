@@ -59,13 +59,24 @@ Keys are listed at the top of `play.sh`. The log is `logs/play.txt`.
 
 ### Multiplayer
 
-Two copies on the same PC can play each other: start `./play.sh` and `./play2.sh` (a second copy in a window, with its
-own profile in `player2/`; an installed game has both scripts in its folder), choose Multiplayer in both, use a profile with a different name in each, then host in one
-and search in the other. Matches run at the PSP's pace, 20 frames a second, whatever the frame rate setting says,
-because both copies go through the same frames in step. Playing between two PCs is not possible yet.
+Two players can play each other on two PCs in the same home network, or with two copies on one PC. Both need the same
+version of this port. Choose Multiplayer in both, use a profile with a different name in each, then host in one and
+search in the other; games show up by themselves. For a second copy on the same PC start `./play2.sh` next to
+`./play.sh` (an installed game has both scripts in its folder); it keeps its own profile in `player2/`.
 
-`host/adhoc.inc` carries the PSP's wireless play over UDP ports 10070 to 10077, on this PC only. `scripts/two.sh` runs
-two hidden copies for tests and `scripts/insync.py` compares where each of them has the players, frame by frame.
+If the other PC's game doesn't show up, its firewall may be in the way: it has to let in UDP ports 10070 to 10077. Guest
+Wi-Fi networks often keep PCs apart too. Playing over the internet is not possible yet.
+
+Both copies wait for each other, so a match is only as fast as the slower PC. Without a graphics card (most virtual
+machines) the processor draws, and the Auto resolution is then the PSP's own; a higher one makes the match slow for both.
+
+Matches run at the PSP's pace, 20 frames a second, whatever the frame rate setting says, because both copies go through
+the same frames in step. For the same reason `host/same_math.cpp` replaces the system's sine and cosine, which differ
+slightly between PCs.
+
+`host/adhoc.inc` carries the PSP's wireless play over UDP. It listens only once Multiplayer is chosen, and
+only to local addresses. `scripts/two.sh` runs two hidden copies for tests, also as if on two PCs with a bad network,
+and `scripts/insync.py` compares where each of them has the players, frame by frame.
 
 ## What is where
 

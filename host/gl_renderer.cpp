@@ -47,7 +47,8 @@ struct Block {                       // std140, one per draw
     float target[4];
 };
 constexpr std::size_t kRing = 24u << 20u; constexpr int kFrames = 3;
-SDL_Window *window; SDL_GLContext context; bool active; int scale = 1, across = 8, fixed_scale, fixed_aspect, compare; float wide = 1;   // pixels per PSP pixel: scale down, across/8 sideways
+SDL_Window *window; SDL_GLContext context; bool active, software;   // software: no graphics card, the processor draws (virtual machines)
+ int scale = 1, across = 8, fixed_scale, fixed_aspect, compare; float wide = 1;   // pixels per PSP pixel: scale down, across/8 sideways
 std::map<std::uint32_t, Surface> surfaces; std::map<std::uint64_t, Surface> parked;   // parked: same place, another width
 std::map<std::uint64_t, unsigned> depths;                                          // by address and width
 std::unordered_map<std::uint64_t, Texture> textures;
@@ -302,7 +303,7 @@ void show(unsigned fbo, int x, int y, int w, int h, float ratio) {
         o << "P6\n" << ww << " " << wh << "\n255\n"; for (int y = wh; y-- > 0;) o.write(reinterpret_cast<const char *>(&rgb[static_cast<std::size_t>(y) * ww * 3u]), ww * 3);
     }
     SDL_GL_SwapWindow(window);
-    if (wh > 0) set_size(fixed_scale ? fixed_scale : (wh + 271) / 272, shape(ww, wh));
+    if (wh > 0) set_size(fixed_scale ? fixed_scale : software ? 1 : (wh + 271) / 272, shape(ww, wh));
     next_ring(); ++frame_number;
     if (texture_bytes > (1u << 30u) || frame_number % 600u == 0u)     // drop pictures unused for 10 seconds
         for (auto it = textures.begin(); it != textures.end();)
@@ -361,8 +362,11 @@ bool gl_start(SDL_Window *w) {
     fixed_scale = settings().scale; fixed_aspect = settings().aspect;
     if (const char *t = std::getenv("SCE_GL_SCALE")) fixed_scale = std::clamp(std::atoi(t), 0, 8);
     if (compare > 0) fixed_scale = 1;
-    int ww = 0, wh = 0; SDL_GL_GetDrawableSize(window, &ww, &wh); set_size(fixed_scale ? fixed_scale : (wh + 271) / 272, shape(ww, wh));
-    std::cerr << "[gl] " << reinterpret_cast<const char *>(gl.GetString(GL_RENDERER)) << ", " << px(480) << "x" << 272 * scale << "\n";
+    const std::string card = reinterpret_cast<const char *>(gl.GetString(GL_RENDERER));
+    for (const char *name : {"llvmpipe", "softpipe", "swrast", "SwiftShader"}) software = software || card.find(name) != std::string::npos;
+    if (software) std::cerr << "[gl] no graphics card: the automatic resolution is the PSP's\n";
+    int ww = 0, wh = 0; SDL_GL_GetDrawableSize(window, &ww, &wh); set_size(fixed_scale ? fixed_scale : software ? 1 : (wh + 271) / 272, shape(ww, wh));
+    std::cerr << "[gl] " << card << ", " << px(480) << "x" << 272 * scale << "\n";
     return active = true;
 }
 void gl_set_size(int wanted, int aspect) { fixed_aspect = std::clamp(aspect, 0, 3); if (compare <= 0 && !std::getenv("SCE_GL_SCALE")) fixed_scale = std::clamp(wanted, 0, 8); }

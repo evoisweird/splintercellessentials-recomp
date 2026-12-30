@@ -1,10 +1,12 @@
 // The PSP's wireless "ad hoc" play, carried over UDP. Included in sce_hle.inc.
 // The game makes or joins a named group, then sends packets to everyone in it; it uses no streams (Ptp).
-// Every copy has a made-up console address and takes the first free port from kFirstPort on. It sends to all of
-// those ports, and only within this PC for now.
+// Every copy has a made-up console address and takes the first free port from kFirstPort on. It says hello on all of
+// those ports, on this PC and to everyone on its local networks; packets go straight to the copies heard from.
 #include <arpa/inet.h>
 #include <deque>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <random>
 #include <sys/socket.h>
@@ -15,20 +17,23 @@ using Clock = std::chrono::steady_clock; using Mac = std::array<std::uint8_t, 6>
 constexpr std::uint16_t kFirstPort = 10070, kPorts = 8;
 constexpr std::uint32_t kWouldBlock = 0x80410709u, kBadSocket = 0x80410701u, kTooSmall = 0x80410706u, kNoNetwork = 0x80410B03u;
 constexpr std::size_t kMaxData = 2048, kSocketRoom = 8192;       // a PDP socket keeps this much, as the game asks for
+constexpr Mac kEveryone{255, 255, 255, 255, 255, 255};
 enum Event : std::uint32_t { Error = 0, Connected = 1, Disconnected = 2, Scanned = 3 };
 enum Kind : std::uint8_t { Hello = 0, Data = 1, Buttons = 2 };   // Buttons: a frame of a match, followed by the mouse's turns
 constexpr std::uint16_t kMatchPort = 0x1111;
-constexpr char kMagic[4] = {'S', 'C', 'E', '1'};
-struct Header { char magic[4]; std::uint8_t kind; Mac from, to; Group group; std::uint8_t ports[4]; };   // bytes only
-static_assert(sizeof(Header) == 29);
+constexpr char kMagic[4] = {'S', 'C', 'E', '2'};
+struct Header { char magic[4]; std::uint8_t kind; Mac from, to; Group group; std::uint8_t ports[4], number[4]; };   // bytes only
+static_assert(sizeof(Header) == 33);
 constexpr std::size_t kMaxPacket = sizeof(Header) + kMaxData + sizeof(MouseTurns);
 struct Packet { Mac from; std::uint16_t port; std::vector<std::uint8_t> data; };
 struct Socket { std::uint16_t port; std::deque<Packet> packets; std::size_t bytes; };
+struct Peer { sockaddr_in at; Group group; Clock::time_point heard; std::array<std::uint32_t, 64> numbers; std::size_t next; };
 struct Seen { Mac from; Clock::time_point at; };
 
 int fd = -1; Mac self{}; Group group{}; bool joined = false, active = false;
 std::uint32_t handler = 0, handler_argument = 0; std::map<std::int32_t, Socket> sockets; std::int32_t next_socket = 1;
 std::map<Group, Seen> groups; std::deque<std::pair<Clock::time_point, Event>> events; Clock::time_point next_beacon;
+std::map<Mac, Peer> peers; Clock::time_point last_buttons;
 std::uint64_t sent = 0, received = 0, dropped = 0;
 
 bool diag() { static const bool on = std::getenv("SCE_NET_DIAG") != nullptr; return on; }
@@ -47,23 +52,57 @@ void open() {
     if (fd >= 0) return;
     const int s = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0); if (s < 0) return;
     const int room = 1 << 20; ::setsockopt(s, SOL_SOCKET, SO_RCVBUF, &room, sizeof room);
+    const int yes = 1; ::setsockopt(s, SOL_SOCKET, SO_BROADCAST, &yes, sizeof yes);
     for (std::uint16_t i = 0; i < kPorts; ++i) {
-        sockaddr_in a{}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = htons(static_cast<std::uint16_t>(kFirstPort + i));
+        sockaddr_in a{}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_ANY); a.sin_port = htons(static_cast<std::uint16_t>(kFirstPort + i));
         if (::bind(s, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0) { fd = s; std::cerr << "[net] on port " << kFirstPort + i << "\n"; return; }
     }
     ::close(s); std::cerr << "[net] ports " << kFirstPort << " to " << kFirstPort + kPorts - 1 << " are all in use\n";
+}
+// A frame of a match goes out twice more shortly after, in case the first is lost; otherwise both games wait
+// for half a second. The receiver ignores what it already has by its number.
+struct Again { Clock::time_point at; sockaddr_in to; std::vector<std::uint8_t> bytes; };
+std::deque<Again> again;
+// This PC, and the broadcast address of every network it is in.
+const std::vector<in_addr_t> &everywhere() {
+    static std::vector<in_addr_t> all; static Clock::time_point until;
+    if (Clock::now() < until) return all;
+    until = Clock::now() + std::chrono::seconds(3); all = {htonl(INADDR_LOOPBACK)}; ifaddrs *list = nullptr;
+    if (::getifaddrs(&list) == 0) {
+        for (const ifaddrs *i = list; i; i = i->ifa_next)
+            if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && (i->ifa_flags & IFF_UP) && (i->ifa_flags & IFF_BROADCAST) && i->ifa_broadaddr) {
+                const auto to = reinterpret_cast<const sockaddr_in *>(i->ifa_broadaddr)->sin_addr.s_addr;
+                if (to != 0u && std::find(all.begin(), all.end(), to) == all.end()) all.push_back(to);
+            }
+        ::freeifaddrs(list);
+    }
+    return all;
+}
+// Home networks and this PC; nothing from the internet.
+bool is_local(in_addr_t address) {
+    const std::uint32_t a = ntohl(address);
+    return a >> 24 == 127u || a >> 24 == 10u || a >> 20 == 0xAC1u || a >> 16 == 0xC0A8u || a >> 16 == 0xA9FEu;
 }
 void send(Kind kind, const Mac &to, std::uint16_t from_port, std::uint16_t to_port, const std::uint8_t *bytes, std::size_t size) {
     if (fd < 0) return;
     Header h{}; std::memcpy(h.magic, kMagic, 4); h.kind = kind; h.from = address(); h.to = to; h.group = group;
     h.ports[0] = static_cast<std::uint8_t>(from_port); h.ports[1] = static_cast<std::uint8_t>(from_port >> 8);
     h.ports[2] = static_cast<std::uint8_t>(to_port); h.ports[3] = static_cast<std::uint8_t>(to_port >> 8);
+    static std::uint32_t number = std::random_device{}(); ++number; std::memcpy(h.number, &number, 4);
     std::array<std::uint8_t, kMaxPacket> out; std::memcpy(out.data(), &h, sizeof h); if (size) std::memcpy(out.data() + sizeof h, bytes, size);
     std::size_t total = sizeof h + size;
-    if (kind == Buttons) { const MouseTurns turns = match_turns(); std::memcpy(out.data() + total, &turns, sizeof turns); total += sizeof turns; }
-    for (std::uint16_t i = 0; i < kPorts; ++i) {
-        sockaddr_in a{}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = htons(static_cast<std::uint16_t>(kFirstPort + i));
-        (void)::sendto(fd, out.data(), total, 0, reinterpret_cast<sockaddr *>(&a), sizeof a);
+    if (kind == Buttons) { last_buttons = Clock::now(); const MouseTurns turns = match_turns(); std::memcpy(out.data() + total, &turns, sizeof turns); total += sizeof turns; }
+    const auto put = [&](const sockaddr_in &a) { (void)::sendto(fd, out.data(), total, 0, reinterpret_cast<const sockaddr *>(&a), sizeof a); };
+    if (kind != Hello) {
+        bool found = false; const auto now = Clock::now();
+        for (const auto &[mac, p] : peers) if (p.group == group && now - p.heard < std::chrono::seconds(10) && (to == kEveryone || to == mac)) {
+            put(p.at); found = true;
+            if (kind == Buttons) for (const int ms : {12, 25}) again.push_back({now + std::chrono::milliseconds(ms), p.at, {out.begin(), out.begin() + static_cast<std::ptrdiff_t>(total)}});
+        }
+        if (found) return;
+    }
+    for (const in_addr_t where : everywhere()) for (std::uint16_t i = 0; i < kPorts; ++i) {
+        sockaddr_in a{}; a.sin_family = AF_INET; a.sin_addr.s_addr = where; a.sin_port = htons(static_cast<std::uint16_t>(kFirstPort + i)); put(a);
     }
 }
 // Takes in what has arrived and tells the others about our group.
@@ -71,12 +110,20 @@ void poll() {
     if (fd < 0) return;
     std::array<std::uint8_t, kMaxPacket> in;
     for (;;) {
-        auto n = ::recv(fd, in.data(), in.size(), 0); if (n < 0) break;
-        if (static_cast<std::size_t>(n) < sizeof(Header)) continue;
+        sockaddr_in at{}; socklen_t at_size = sizeof at;
+        auto n = ::recvfrom(fd, in.data(), in.size(), 0, reinterpret_cast<sockaddr *>(&at), &at_size); if (n < 0) break;
+        if (static_cast<std::size_t>(n) < sizeof(Header) || !is_local(at.sin_addr.s_addr)) continue;
         Header h; std::memcpy(&h, in.data(), sizeof h); if (std::memcmp(h.magic, kMagic, 4) != 0 || h.from == address()) continue;
+        std::uint32_t number; std::memcpy(&number, h.number, 4);
+        if (!peers.contains(h.from)) {
+            if (peers.size() >= 64u) peers.erase(std::min_element(peers.begin(), peers.end(), [](const auto &a, const auto &b) { return a.second.heard < b.second.heard; }));
+            char text[INET_ADDRSTRLEN] = ""; ::inet_ntop(AF_INET, &at.sin_addr, text, sizeof text); std::cerr << "[net] heard a copy at " << text << ":" << ntohs(at.sin_port) << "\n";
+        }
+        Peer &peer = peers[h.from]; peer.at = at; peer.group = h.group; peer.heard = Clock::now();
+        if (std::find(peer.numbers.begin(), peer.numbers.end(), number) != peer.numbers.end()) continue;   // came by two ways
+        peer.numbers[peer.next++ % peer.numbers.size()] = number;
         groups[h.group] = Seen{h.from, Clock::now()}; if (groups.size() > 64u) groups.erase(groups.begin());
-        constexpr Mac everyone{255, 255, 255, 255, 255, 255};
-        if (h.kind == Hello || !joined || h.group != group || (h.to != address() && h.to != everyone)) continue;
+        if (h.kind == Hello || !joined || h.group != group || (h.to != address() && h.to != kEveryone)) continue;
         if (h.kind == Buttons) {
             if (static_cast<std::size_t>(n) < sizeof h + sizeof(MouseTurns)) continue;
             n -= static_cast<decltype(n)>(sizeof(MouseTurns)); MouseTurns turns; std::memcpy(&turns, in.data() + n, sizeof turns); match_received(turns);
@@ -88,7 +135,12 @@ void poll() {
         }
     }
     const auto now = Clock::now();
-    if (joined && now >= next_beacon) { next_beacon = now + std::chrono::milliseconds(100); send(Hello, {}, 0, 0, nullptr, 0); }
+    for (std::size_t i = 0; i < again.size();) {
+        if (again[i].at > now) { ++i; continue; }
+        (void)::sendto(fd, again[i].bytes.data(), again[i].bytes.size(), 0, reinterpret_cast<const sockaddr *>(&again[i].to), sizeof again[i].to);
+        again.erase(again.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+    if (joined && now >= next_beacon) { next_beacon = now + std::chrono::milliseconds(250); if (now - last_buttons > std::chrono::seconds(1)) send(Hello, {}, 0, 0, nullptr, 0); }
 }
 void later(Event e, int ms) { events.emplace_back(Clock::now() + std::chrono::milliseconds(ms), e); }
 void join(const Group &g) {
@@ -96,7 +148,7 @@ void join(const Group &g) {
 }
 void leave() {
     if (joined) std::cerr << "[net] left group " << name(group) << ": sent " << sent << ", received " << received << ", dropped " << dropped << "\n";
-    joined = false; group = {}; match_over();
+    joined = false; group = {}; match_over(); again.clear();
 }
 // After every system call: hand the game's handler what happened, on the thread that is running.
 void after_call(psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {
@@ -135,7 +187,7 @@ void install(psprecomp::Runtime &runtime) {
         for (std::uint32_t i = 0; i < sizeof out; ++i) rt.memory().store8(ctx.gpr[5] + i, static_cast<std::uint8_t>(out[i])); ctx.set_gpr(2, 0u); });
     // Groups
     on("sceNetAdhocctl", 0xe26f226eu, [](RT &, CTX &ctx) { active = true; ctx.set_gpr(2, 0u); });                                           // Init
-    on("sceNetAdhocctl", 0x9d689e13u, [](RT &, CTX &ctx) { leave(); events.clear(); active = false; ctx.set_gpr(2, 0u); });                 // Term
+    on("sceNetAdhocctl", 0x9d689e13u, [](RT &, CTX &ctx) { leave(); events.clear(); active = false; if (fd >= 0) { ::close(fd); fd = -1; } ctx.set_gpr(2, 0u); });                 // Term
     on("sceNetAdhocctl", 0x20b317a0u, [](RT &, CTX &ctx) { handler = ctx.gpr[4]; handler_argument = ctx.gpr[5]; ctx.set_gpr(2, 0u); });   // AddHandler
     on("sceNetAdhocctl", 0x6402490bu, [](RT &, CTX &ctx) { handler = 0u; ctx.set_gpr(2, 0u); });                                            // DelHandler
     on("sceNetAdhocctl", 0xec0635c1u, [](RT &rt, CTX &ctx) { join(read_group(rt, ctx.gpr[4])); ctx.set_gpr(2, 0u); });                      // Create
@@ -143,7 +195,7 @@ void install(psprecomp::Runtime &runtime) {
     on("sceNetAdhocctl", 0x5e7f79c9u, [](RT &rt, CTX &ctx) { join(read_group(rt, ctx.gpr[4] + 8u)); ctx.set_gpr(2, 0u); });                 // Join(scan entry)
     on("sceNetAdhocctl", 0x34401d65u, [](RT &, CTX &ctx) { if (joined) later(Disconnected, 50); leave(); ctx.set_gpr(2, 0u); });            // Disconnect
     on("sceNetAdhocctl", 0x75ecd386u, [](RT &rt, CTX &ctx) { if (ctx.gpr[4]) rt.memory().store32(ctx.gpr[4], joined ? 1u : 0u); ctx.set_gpr(2, 0u); });  // GetState
-    on("sceNetAdhocctl", 0x08fff7a0u, [](RT &, CTX &ctx) { open(); groups.clear(); later(Scanned, 500); ctx.set_gpr(2, 0u); });             // Scan
+    on("sceNetAdhocctl", 0x08fff7a0u, [](RT &, CTX &ctx) { open(); groups.clear(); later(Scanned, 800); ctx.set_gpr(2, 0u); });             // Scan
     on("sceNetAdhocctl", 0x81aee1beu, [](RT &rt, CTX &ctx) {                          // GetScanInfo(size, entries or 0)
         poll(); auto &m = rt.memory(); const std::uint32_t size = ctx.gpr[4], at = ctx.gpr[5];
         std::vector<std::pair<Group, Mac>> found;

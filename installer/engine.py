@@ -478,7 +478,8 @@ class Install:
     def _compile(self, work):
         build = os.path.join(work, "build")
         self._run(["cmake", "-S", work, "-B", build, "-G", "Ninja",
-                   "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_EXE_LINKER_FLAGS=-s"], work)
+                   "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_EXE_LINKER_FLAGS=-s",
+                   "-DCMAKE_CXX_FLAGS="], work)
         self._ninja(build, PROGRAMS, lambda n, of: self._progress(
             n / of, f"Part {n} of {of}" if n else ""))
         for program in PROGRAMS:

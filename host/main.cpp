@@ -29,6 +29,7 @@ namespace psprecomp { void recomp_unit_0030(Runtime &, AllegrexContext &); void 
 namespace vcs { void sce_install(psprecomp::Runtime &); extern bool (*sce_swap_is_free)(psprecomp::Runtime &);
     extern std::uint64_t (*sce_frame_period)(); extern bool (*sce_is_frame_delay)(const psprecomp::AllegrexContext &); std::uint64_t sce_guest_time_us(); bool sce_net_joined(); }
 namespace vcs { std::string sce_format_public(psprecomp::Runtime &, psprecomp::AllegrexContext &, unsigned); }
+namespace vcs { bool display_window_needs_restart(); }   // sdl_window.cpp
 namespace {
 using psprecomp::Runtime; using psprecomp::AllegrexContext;
 template <unsigned Format, bool Newline> void guest_print(Runtime &rt, AllegrexContext &ctx) {
@@ -363,6 +364,10 @@ int main(int argc, char **argv) {
         std::string line = ram.load32(kLineLength) ? ram.read_c_string(kLine, 1024u) : "S_0_0_Menu.unr ";
         ram.store32(kMenuProgram, menu ? 1u : 0u);
         vcs::display_window_start();
+        if (vcs::display_window_needs_restart()) {
+            write_record(ram); setenv("SCE_HANDOVER", "1", 1); std::cerr << std::flush;
+            execv("/proc/self/exe", argv); throw psprecomp::Error("cannot start again");
+        }
         if (!play_movies(ram, root)) { std::cerr << "[stop] window closed during a video\n"; vcs::display_window_shutdown(); return 0; }
         if (line.find("-umd") == std::string::npos)
             line += std::string(" -lang en  -ufl ") + (menu ? "" : " -checkpoint ") + "-umd";
