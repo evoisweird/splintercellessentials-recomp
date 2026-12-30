@@ -1,5 +1,7 @@
 # Splinter Cell Essentials (PSP) on Linux
 
+DISCLAMER! This was made entirely by Claude Code
+
 The PSP game translated ahead of time from its MIPS code to C++ and run natively, using
 [PSPRecomp](https://github.com/jessicanataliagta/PSPRecomp) (MIT) and a host built on its GTA profile.
 
