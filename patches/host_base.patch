@@ -1,0 +1,523 @@
+diff -ruN a/host/base/audio_output.cpp b/host/base/audio_output.cpp
+--- a/host/base/audio_output.cpp	2026-12-29 18:01:29.246496862 -0600
++++ b/host/base/audio_output.cpp	2026-12-29 18:01:29.248632172 -0600
+@@ -53,6 +53,10 @@
+ constexpr std::size_t kRingFrames = kSampleRate * 2u;
+ constexpr std::size_t kGuestChannels = 9u;
+ constexpr std::uint64_t kChannelDiscontinuityFrames = 64u;
++// Saving and loading reread the level in a loop that isn't paced, so guest time runs seconds ahead
++// of the device. Past this lead (250 ms) the backlog is skipped; otherwise it fills the ring and
++// every later sample is dropped for the rest of the session.
++constexpr std::uint64_t kMaximumLeadFrames = 11025u;
+ 
+ struct Block {
+     WAVEHDR header{};
+@@ -85,6 +89,7 @@
+     std::uint64_t queued_blocks{};
+     std::uint64_t underrun_rebuffers{};
+     std::uint64_t timeline_resyncs{};
++    std::uint64_t backlog_skips{};
+     std::uint64_t submit_calls{};
+     std::uint64_t submit_cpu_ns{};
+     std::uint64_t submit_cpu_max_ns{};
+@@ -340,6 +345,15 @@
+     while (sealed_frame >= state.output_frame + kBlockFrames) {
+         if (!queue_one_block(state)) break;
+     }
++    if (sealed_frame > state.output_frame + kMaximumLeadFrames) {
++        const std::uint64_t skipped = std::min<std::uint64_t>(sealed_frame - state.output_frame, kRingFrames);
++        for (std::uint64_t frame = 0u; frame < skipped; ++frame) {
++            const std::size_t slot = static_cast<std::size_t>((state.output_frame + frame) % kRingFrames) * kOutputChannels;
++            state.ring[slot] = 0; state.ring[slot + 1u] = 0;
++        }
++        state.output_frame = sealed_frame;
++        ++state.backlog_skips;
++    }
+ }
+ 
+ void reset_channel_locked(AudioState &state, std::uint32_t channel) {
+@@ -480,6 +494,7 @@
+              << " resyncs=" << state.timeline_resyncs
+              << " late_frames=" << state.late_frames_dropped
+              << " overrun_frames=" << state.overrun_frames_dropped
++             << " backlog_skips=" << state.backlog_skips
+              << " submit_calls=" << state.submit_calls
+              << " submit_avg_us=" << average_submit_us
+              << " submit_max_us=" << state.submit_cpu_max_ns / 1000u << "\n";
+diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
+--- a/host/base/ge_renderer.cpp	2026-12-29 18:01:29.246978535 -0600
++++ b/host/base/ge_renderer.cpp	2026-12-29 18:01:29.249443131 -0600
+@@ -2602,6 +2602,8 @@
+     Color texture_env{};
+     bool texture_use_alpha{};
+     bool texture_double_color{};
++    bool fog_enabled{};
++    Color fog_color{};
+ };
+ 
+ 
+@@ -2670,6 +2672,9 @@
+     setup.texture_double_color = (texfunc & 0x10000u) != 0u;
+     setup.texture_env = unpack32(data24(commands[0xCAu]) | 0xFF000000u);
+ 
++    setup.fog_enabled = (data24(commands[0x1Fu]) & 1u) != 0u && !setup.clear_mode;
++    setup.fog_color = unpack32(data24(commands[0xCFu]) | 0xFF000000u);
++
+     setup.valid = true;
+     return setup;
+ }
+@@ -2678,9 +2683,9 @@
+     // Only registers consumed by make_fragment_setup participate. Most city
+     // draws repeat this state for long runs, so avoid decoding it again until a
+     // relevant register actually changes.
+-    constexpr std::array<std::uint8_t, 23> regs{{
++    constexpr std::array<std::uint8_t, 25> regs{{
+         0x9D,0xD2,0x9C,0xD4,0xD5,0xD3,0x1E,0xE8,0xE9,0x9F,0x9E,0x23,
+-        0xDE,0xE7,0xDF,0x21,0xE0,0xE1,0xDB,0x22,0xC9,0xCA,0x00}};
++        0xDE,0xE7,0xDF,0x21,0xE0,0xE1,0xDB,0x22,0xC9,0xCA,0x1F,0xCF,0x00}};
+     struct Cache {
+         std::array<std::uint32_t, regs.size()> values{};
+         FragmentSetup setup{};
+@@ -2753,6 +2758,15 @@
+     return out;
+ }
+ 
++// Fog comes after texturing and the alpha test and before blending; alpha is untouched.
++inline Color apply_fog(Color c, float factor, const FragmentSetup &setup) noexcept {
++    if (!setup.fog_enabled || factor >= 1.0f) return c;
++    const std::uint32_t keep = static_cast<std::uint32_t>(std::max(factor, 0.0f) * 255.0f + 0.5f);
++    const auto mix = [keep](std::uint32_t v, std::uint32_t f) {
++        return static_cast<std::uint8_t>((v * keep + f * (255u - keep) + 127u) / 255u); };
++    return {mix(c.r, setup.fog_color.r), mix(c.g, setup.fog_color.g), mix(c.b, setup.fog_color.b), c.a};
++}
++
+ bool compare_value(std::uint32_t function, std::uint32_t left, std::uint32_t right) noexcept {
+     switch (function & 7u) {
+     case 0u: return false;
+@@ -3017,6 +3031,7 @@
+                 source = apply_texture_function(source, sample_texture(memory, setup.texture, u, v), setup);
+             }
+             if (!clear_mode && !alpha_test(source, setup)) continue;
++            source = apply_fog(source, b.fog_factor, setup);
+             const float zf = static_cast<float>(a.z) + (static_cast<float>(b.z) - a.z) * ((tx + ty) * 0.5f);
+             const std::uint16_t z = static_cast<std::uint16_t>(std::clamp(zf, 0.0f, 65535.0f));
+             if (!depth_test_and_write(memory, setup, x, y, z, clear_mode && clear_depth)) continue;
+@@ -3241,7 +3256,7 @@
+                     const std::array<std::uint32_t, 256> &commands,
+                     const FragmentSetup &setup,
+                     std::int32_t x, std::int32_t y, float zf, float u, float v,
+-                    Color source, GeRenderStats &stats, bool depth_resolved = false) {
++                    Color source, GeRenderStats &stats, bool depth_resolved = false, float fog = 1.0f) {
+     if (!depth_resolved) {
+         if (!setup.valid || x < 0 || y < 0 ||
+             x >= static_cast<std::int32_t>(setup.framebuffer_stride)) {
+@@ -3266,6 +3281,7 @@
+     if (setup.texture_enabled && !setup.clear_mode)
+         source = apply_texture_function(source, sample_texture(memory, setup.texture, u, v), setup);
+     if (!setup.clear_mode && !alpha_test(source, setup)) return false;
++    source = apply_fog(source, fog, setup);
+     if (!depth_before_shading &&
+         !depth_test_and_write(memory, setup, x, y, z, setup.clear_mode && setup.clear_depth))
+         return false;
+@@ -3730,7 +3746,9 @@
+                 ? triangle.provoking_color
+                 : perspective_color(a, b, c, l0, l1, l2, denominator);
+             write_fragment(memory, commands, setup, x, y, z, u, v, color,
+-                           row_stats, triangle.early_depth);
++                           row_stats, triangle.early_depth,
++                           setup.fog_enabled ? (l0 * a.fog_factor * a.inv_w + l1 * b.fog_factor * b.inv_w +
++                                                l2 * c.fog_factor * c.inv_w) / denominator : 1.0f);
+         }
+     }
+ }
+@@ -3827,7 +3845,7 @@
+     const float q = texture_enabled ? vertex.q : 1.0f;
+     write_fragment(memory, commands, setup, static_cast<std::int32_t>(std::floor(vertex.x)),
+                    static_cast<std::int32_t>(std::floor(vertex.y)), vertex.z,
+-                   vertex.u / q, vertex.v / q, vertex.color, stats);
++                   vertex.u / q, vertex.v / q, vertex.color, stats, false, vertex.fog_factor);
+ }
+ 
+ void rasterize_line(psprecomp::GuestMemory &memory,
+@@ -3872,7 +3890,8 @@
+         write_fragment(memory, commands, line_setup,
+                        static_cast<std::int32_t>(std::floor(a.x + dx * t)),
+                        static_cast<std::int32_t>(std::floor(a.y + dy * t)),
+-                       a.z + (b.z - a.z) * t, u, v, color, stats);
++                       a.z + (b.z - a.z) * t, u, v, color, stats, false,
++                       a.fog_factor + (b.fog_factor - a.fog_factor) * t);
+     }
+ }
+ 
+@@ -4000,6 +4019,109 @@
+     return true;
+ }
+ 
++// GE commands 0x05 (BEZIER) and 0x06 (SPLINE).  Control points are decoded to clip space, where
++// blending with weights that sum to one is exact, then the patch becomes ordinary triangles.
++bool render_ge_patch(psprecomp::GuestMemory &memory, const std::array<std::uint32_t, 256> &commands,
++                     const GeTransformState &transform, std::uint32_t vertex_address,
++                     std::uint32_t index_address, std::uint32_t data, bool spline,
++                     GeRenderStats &stats, std::string &error) {
++    GeRenderStatsCollectionScope stats_scope(false);
++    stats.next_vertex_address = vertex_address;
++    stats.next_index_address = index_address;
++    const std::uint32_t nu = data & 0xFFu, nv = (data >> 8u) & 0xFFu, count = nu * nv;
++    VertexLayout layout;
++    if (!build_vertex_layout_cached(data24(commands[0x12u]), layout, error)) return false;
++    const std::uint32_t isize = index_size(layout.index_type);
++    if (isize == 0u) stats.next_vertex_address += count * layout.stride;
++    else stats.next_index_address += count * isize;
++    if (nu < 4u || nv < 4u || layout.through) return true;
++    if (isize != 0u && !memory.contains(index_address, static_cast<std::size_t>(count) * isize)) {
++        error = "GE patch index stream lies outside guest memory";
++        return false;
++    }
++    FragmentSetup setup = make_fragment_setup_cached(commands);
++    if (!setup.valid) return true;
++    bind_fragment_buffers(setup, memory, commands);
++
++    static thread_local std::vector<Vertex> control, grid;
++    control.resize(count);
++    const IndexStreamReader indices = make_index_reader(memory, index_address, layout.index_type, count);
++    for (std::uint32_t i = 0u; i < count; ++i)
++        if (!decode_vertex(memory, vertex_address + indices(i) * layout.stride, layout, commands,
++                           transform, control[i], error)) return false;
++
++    // One row of weights per tessellated position: the first control point used and its four weights.
++    struct Weights { std::uint32_t first; std::array<float, 4> w; float t; };
++    const auto positions = [&](std::uint32_t n, std::uint32_t divisions, std::uint32_t edge) {
++        std::vector<Weights> out;
++        const std::uint32_t patches = spline ? n - 3u : (n - 1u) / 3u;
++        divisions = std::clamp(divisions, 1u, 64u);
++        const auto knot = [&](std::int32_t i) { // edge bit 0 / 1: the curve reaches its first / last point
++            const std::int32_t value = i - 3, last = static_cast<std::int32_t>(n) - 3;
++            if (value < 0 && (edge & 1u) != 0u) return 0.0f;
++            if (value > last && (edge & 2u) != 0u) return static_cast<float>(last);
++            return static_cast<float>(value);
++        };
++        for (std::uint32_t patch = 0u; patch < patches; ++patch)
++            for (std::uint32_t step = patch == 0u ? 0u : 1u; step <= divisions; ++step) {
++                const float t = static_cast<float>(step) / static_cast<float>(divisions), r = 1.0f - t;
++                if (!spline) {
++                    out.push_back({patch * 3u, {r * r * r, 3.0f * t * r * r, 3.0f * t * t * r, t * t * t}, static_cast<float>(patch) + t});
++                    continue;
++                }
++                const float x = static_cast<float>(patch) + t;
++                const std::int32_t span = static_cast<std::int32_t>(patch) + 3;
++                std::array<float, 4> w{1.0f, 0.0f, 0.0f, 0.0f};
++                for (std::int32_t degree = 1; degree <= 3; ++degree) {
++                    float saved = 0.0f;
++                    for (std::int32_t k = 0; k < degree; ++k) {
++                        const float right = knot(span + k + 1), left = knot(span + 1 - degree + k);
++                        const float part = right == left ? 0.0f : w[static_cast<std::size_t>(k)] / (right - left);
++                        w[static_cast<std::size_t>(k)] = saved + (right - x) * part;
++                        saved = (x - left) * part;
++                    }
++                    w[static_cast<std::size_t>(degree)] = saved;
++                }
++                out.push_back({patch, w, x});
++            }
++        return out;
++    };
++    const std::uint32_t division = data24(commands[0x36u]);
++    const std::vector<Weights> us = positions(nu, division & 0x7Fu, (data >> 16u) & 3u);
++    const std::vector<Weights> vs = positions(nv, (division >> 8u) & 0x7Fu, (data >> 18u) & 3u);
++    const bool make_uv = layout.tc_type == 0u && (data24(commands[0xC0u]) & 3u) == 0u;
++    grid.resize(us.size() * vs.size());
++    for (std::size_t j = 0u; j < vs.size(); ++j)
++        for (std::size_t i = 0u; i < us.size(); ++i) {
++            Vertex o{};
++            o.x = o.y = o.z = o.w = o.u = o.v = o.q = o.fog_factor = 0.0f;
++            std::array<float, 4> color{};
++            for (std::uint32_t b = 0u; b < 4u; ++b)
++                for (std::uint32_t a = 0u; a < 4u; ++a) {
++                    const Vertex &c = control[(vs[j].first + b) * nu + us[i].first + a];
++                    const float w = vs[j].w[b] * us[i].w[a];
++                    o.x += c.x * w; o.y += c.y * w; o.z += c.z * w; o.w += c.w * w;
++                    o.u += c.u * w; o.v += c.v * w; o.q += c.q * w; o.fog_factor += c.fog_factor * w;
++                    color[0] += c.color.r * w; color[1] += c.color.g * w; color[2] += c.color.b * w; color[3] += c.color.a * w;
++                }
++            const auto byte = [](float f) { return static_cast<std::uint8_t>(std::clamp(f + 0.5f, 0.0f, 255.0f)); };
++            o.color = {byte(color[0]), byte(color[1]), byte(color[2]), byte(color[3])};
++            if (make_uv) { o.u = us[i].t; o.v = vs[j].t; o.q = 1.0f; }
++            grid[j * us.size() + i] = o;
++        }
++    static thread_local std::vector<PreparedScreenTriangle> triangles;
++    triangles.clear();
++    for (std::size_t j = 0u; j + 1u < vs.size(); ++j)
++        for (std::size_t i = 0u; i + 1u < us.size(); ++i) {
++            const Vertex &a = grid[j * us.size() + i], &b = grid[j * us.size() + i + 1u];
++            const Vertex &c = grid[(j + 1u) * us.size() + i], &d = grid[(j + 1u) * us.size() + i + 1u];
++            append_prepared_triangles(commands, setup, a, c, b, b, false, stats, triangles);
++            append_prepared_triangles(commands, setup, b, c, d, d, false, stats, triangles);
++        }
++    rasterize_prepared_triangles(memory, commands, setup, triangles, stats);
++    return true;
++}
++
+ bool render_ge_primitive(psprecomp::GuestMemory &memory,
+                          const std::array<std::uint32_t, 256> &commands,
+                          const GeTransformState &transform,
+@@ -4244,7 +4366,7 @@
+ 
+     // Rectangle primitives are a through-mode construct. Unknown primitive families
+     // still advance the stream so malformed or future lists do not desynchronize it.
+-    if (primitive > 6u || (!layout.through && primitive == 6u)) {
++    if (primitive > 6u) {
+         if (collect_diagnostic_stats) ++stats.unsupported_primitives;
+         advance_stream();
+         error.clear();
+@@ -4811,6 +4933,22 @@
+         }
+     }
+ 
++    // Sprites also exist in transformed space (Splinter Cell's HUD and text are
++    // drawn that way): project both corners, drop pairs that are out of view.
++    if (!layout.through && primitive == 6u) {
++        const bool depth_clip = (data24(commands[0x1Cu]) & 1u) != 0u;
++        std::size_t kept = 0u;
++        for (std::size_t i = 0u; i + 1u < vertices.size(); i += 2u) {
++            Vertex first = vertices[i], second = vertices[i + 1u];
++            if (first.w <= 0.0f || second.w <= 0.0f) continue;
++            if (depth_clip && ((first.z < -first.w && second.z < -second.w) ||
++                               (first.z > first.w && second.z > second.w))) continue;
++            if (!viewport_transform(first, commands) || !viewport_transform(second, commands)) continue;
++            vertices[kept++] = first; vertices[kept++] = second;
++        }
++        vertices.resize(kept);
++    }
++
+     // Widescreen: shrink the 2D interface back into the game's 16:9 box.
+     //
+     // Ported from ThirteenAG's WidescreenFixesPack, plugin
+diff -ruN a/host/base/ge_renderer.hpp b/host/base/ge_renderer.hpp
+--- a/host/base/ge_renderer.hpp	2026-12-29 18:01:29.247108779 -0600
++++ b/host/base/ge_renderer.hpp	2026-12-29 18:01:29.249558437 -0600
+@@ -91,6 +91,11 @@
+ // persistent matrix state. Returns false only when the guest stream is malformed.
+ // Vertex formats not implemented by this checkpoint are skipped while still
+ // advancing the GE stream, so display-list execution remains synchronized.
++bool render_ge_patch(psprecomp::GuestMemory &memory, const std::array<std::uint32_t, 256> &commands,
++                     const GeTransformState &transform, std::uint32_t vertex_address,
++                     std::uint32_t index_address, std::uint32_t data, bool spline,
++                     GeRenderStats &stats, std::string &error);
++
+ bool render_ge_primitive(psprecomp::GuestMemory &memory,
+                          const std::array<std::uint32_t, 256> &commands,
+                          const GeTransformState &transform,
+diff -ruN a/host/base/vcs_media_decoder.cpp b/host/base/vcs_media_decoder.cpp
+--- a/host/base/vcs_media_decoder.cpp	2026-12-29 18:01:29.247358236 -0600
++++ b/host/base/vcs_media_decoder.cpp	2026-12-29 18:01:29.249940653 -0600
+@@ -208,7 +208,7 @@
+ namespace {
+ 
+ // Every 0xBD PES payload, minus its four-byte PSP substream header.
+-std::vector<std::uint8_t> extract_pmf_private_stream(const std::filesystem::path &path) {
++std::vector<std::uint8_t> extract_pmf_private_stream(const std::filesystem::path &path, int track) {
+     std::vector<std::uint8_t> file;
+     {
+         std::FILE *handle = std::fopen(path.string().c_str(), "rb");
+@@ -241,6 +241,7 @@
+             ++i;
+             continue;
+         }
++        if (track >= 0 && file[payload] != track) { i = payload + payload_size; continue; }
+         elementary.insert(elementary.end(), file.begin() + static_cast<std::ptrdiff_t>(payload + kSubstreamHeader),
+                           file.begin() + static_cast<std::ptrdiff_t>(payload + payload_size));
+         i = payload + payload_size;
+@@ -308,10 +309,10 @@
+ bool PmfAudioDecoder::is_open() const noexcept { return state_->codec != nullptr; }
+ void PmfAudioDecoder::close() noexcept { state_->release(); }
+ 
+-bool PmfAudioDecoder::open(const std::filesystem::path &path) {
++bool PmfAudioDecoder::open(const std::filesystem::path &path, int track) {
+     close();
+     State &state = *state_;
+-    state.stream = extract_pmf_private_stream(path);
++    state.stream = extract_pmf_private_stream(path, track);
+     const bool diag = std::getenv("PSPRECOMP_MPEG_DIAG") != nullptr;
+     state.diag = diag;
+     if (diag) std::fprintf(stderr, "[pmf-audio] elementary=%zu bytes\n", state.stream.size());
+diff -ruN a/host/base/vcs_media_decoder.hpp b/host/base/vcs_media_decoder.hpp
+--- a/host/base/vcs_media_decoder.hpp	2026-12-29 18:01:29.247377702 -0600
++++ b/host/base/vcs_media_decoder.hpp	2026-12-29 18:01:29.249971461 -0600
+@@ -66,7 +66,8 @@
+     PmfAudioDecoder(PmfAudioDecoder &&) noexcept;
+     PmfAudioDecoder &operator=(PmfAudioDecoder &&) noexcept;
+ 
+-    [[nodiscard]] bool open(const std::filesystem::path &path);
++    // track: which of the file's sound tracks (Splinter Cell has one per language); -1 = all packets.
++    [[nodiscard]] bool open(const std::filesystem::path &path, int track = -1);
+     [[nodiscard]] std::size_t read(std::span<std::uint8_t> output);
+     [[nodiscard]] bool is_open() const noexcept;
+     void close() noexcept;
+diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
+--- a/host/base/vcs_profile.cpp	2026-12-29 18:01:29.247422597 -0600
++++ b/host/base/vcs_profile.cpp	2026-12-29 18:01:29.250125800 -0600
+@@ -52,6 +52,14 @@
+ }
+ 
+ namespace vcs {
++// Set by main.cpp: true while the game swaps buffers in a loop that must not be paced.
++bool (*sce_swap_is_free)(psprecomp::Runtime &) = nullptr;
++// The game doesn't read the buttons while it reloads a level's graphics behind a black picture.
++// Start or Select on the first frame after that opens a menu page that never appears: Start leaves
++// the picture black and Select crashes the game. After such a pause in reading (in vblanks) both
++// are held back until a few frames have been drawn; a button still down then works as usual.
++static std::uint64_t sce_last_button_read = 0u, sce_menu_buttons_from = 0u;
++static constexpr std::uint64_t kReadPause = 10u, kMenuButtonHoldoff = 15u;
+ static std::filesystem::path sce_resolve(const psprecomp::Runtime &runtime, const std::string &psp_path);
+ 
+ namespace {
+@@ -1341,9 +1349,9 @@
+     return end != text && *end == '\0' ? static_cast<std::uint64_t>(value) : fallback;
+ }
+ 
+-const std::array<ControllerPulseConfig, 8> &controller_pulse_configs() {
+-    static const std::array<ControllerPulseConfig, 8> configs = [] {
+-        std::array<ControllerPulseConfig, 8> values{};
++const std::vector<ControllerPulseConfig> &controller_pulse_configs() {
++    static const std::vector<ControllerPulseConfig> configs = [] {
++        std::vector<ControllerPulseConfig> values(8u);
+         constexpr std::array<const char *, 8> suffixes{"", "2", "3", "4", "5", "6", "7", "8"};
+         for (std::size_t index = 0; index < values.size(); ++index) {
+             const std::string suffix = suffixes[index];
+@@ -1367,6 +1375,15 @@
+                 value.has_ly = true;
+             }
+         }
++        // SCE_KEYS=VBLANK:BUTTONS,... presses each set of buttons (hex) for six vblanks; W walks forward for 60.
++        if (const char *p = std::getenv("SCE_KEYS")) for (char *e = nullptr; *p; p = *e ? e + 1 : e) {
++            ControllerPulseConfig key{};
++            key.start_vblank = std::strtoull(p, &e, 10); if (e == p || *e != ':') break;
++            key.end_vblank = key.start_vblank + 6u;
++            if (e[1] == 'W') { key.ly = 0u; key.has_ly = true; key.end_vblank = key.start_vblank + 60u; e += 2; }   // walk forward
++            else key.buttons = static_cast<std::uint32_t>(std::strtoul(e + 1, &e, 16));
++            values.push_back(key);
++        }
+         return values;
+     }();
+     return configs;
+@@ -1426,6 +1443,10 @@
+     for (const ControllerPulseConfig &pulse : controller_pulse_configs()) {
+         if (controller_pulse_active(pulse)) buttons |= pulse.buttons;
+     }
++    if (display_vblank_index > sce_last_button_read + kReadPause) sce_menu_buttons_from = display_vblank_index + kMenuButtonHoldoff;
++    sce_last_button_read = display_vblank_index;
++    if (display_vblank_index < sce_menu_buttons_from)
++        buttons &= ~0x9u;   // Start, Select
+     return buttons;
+ }
+ 
+@@ -2483,7 +2504,13 @@
+         return (sample_frames * 1000000ull) / rate;
+     };
+     std::uint64_t start = channel.queue_anchor_us + elapsed_us(channel.queued_frames);
+-    if (!channel.queue_active || start < virtual_time_us) {
++    // The GE renderer runs inside one guest instant and limit_frame_rate() then moves the
++    // clock forward in one step, so the mixer thread wakes late by an amount the PSP would
++    // never see. The host mixer keeps 1024 frames (23 ms) open for late samples: a buffer
++    // less late than that still joins the previous one, and the guest catches up because
++    // its next blocking call returns at once.
++    constexpr std::uint64_t kLateJoinUs = 20'000u;
++    if (!channel.queue_active || start + kLateJoinUs < virtual_time_us) {
+         // Either the first buffer of a stream, or the guest fell far enough
+         // behind that the queue really did drain.  Both are genuine
+         // discontinuities: restart the anchor here.
+@@ -4369,6 +4396,19 @@
+         case kGeCommandIndexAddress:
+             ge_state.index_address = ge_relative_address(data);
+             break;
++        case 0x05u: case 0x06u: { // BEZIER, SPLINE
++            GeRenderStats patch_stats{};
++            std::string patch_error;
++            if (!render_ge_patch(runtime.memory(), ge_state.commands, ge_state.transform, ge_state.vertex_address,
++                                 ge_state.index_address, data, command == 0x06u, patch_stats, patch_error)) {
++                list.state = GeListState::Error;
++                ge_execution_stop(runtime, "GE patch failed at " + psprecomp::hex32(op_pc) + ": " + patch_error);
++                return false;
++            }
++            ge_state.vertex_address = patch_stats.next_vertex_address;
++            ge_state.index_address = patch_stats.next_index_address;
++            break;
++        }
+         case kGeCommandPrimitive: {
+             if (ge_histogram) ++list.primitive_commands;
+             const std::uint32_t draw_vertex_address = ge_state.vertex_address;
+@@ -4510,8 +4550,32 @@
+                               << ge_state.transform.world[10] << ',' << ge_state.transform.world[11]
+                               << " viewT=" << ge_state.transform.view[9] << ','
+                               << ge_state.transform.view[10] << ',' << ge_state.transform.view[11]
+-                              << " suspicious=" << suspicious
+-                              << "\n";
++                              << " fb=" << psprecomp::hex32((ge_state.commands[0x9Cu] & 0xFFFFFFu) | ((ge_state.commands[0x9Du] & 0xFF0000u) << 8u))
++                              << " fmt=" << (ge_state.commands[0xD2u] & 7u) << " zb=" << psprecomp::hex32(ge_state.commands[0x9Eu] & 0xFFFFFFu)
++                              << " zf=" << (ge_state.commands[0xDEu] & 7u) << " zmsk=" << (ge_state.commands[0xE7u] & 1u)
++                              << " scis=" << psprecomp::hex32(ge_state.commands[0xD4u] & 0xFFFFFu) << '-' << psprecomp::hex32(ge_state.commands[0xD5u] & 0xFFFFFu)
++                              << " blend=" << (ge_state.commands[0x21u] & 1u) << ':' << psprecomp::hex32(ge_state.commands[0xDFu] & 0xFFFFFFu)
++                              << " atest=" << (ge_state.commands[0x22u] & 1u) << ':' << psprecomp::hex32(ge_state.commands[0xDBu] & 0xFFFFFFu)
++                              << " light=" << (ge_state.commands[0x17u] & 1u) << " tfunc=" << psprecomp::hex32(ge_state.commands[0xC9u] & 0xFFFFFFu)
++                              << " mat=" << psprecomp::hex32(ge_state.commands[0x55u] & 0xFFFFFFu) << " amb=" << psprecomp::hex32(ge_state.commands[0x5Cu] & 0xFFFFFFu)
++                              << " pmsk=" << psprecomp::hex32(ge_state.commands[0xE8u] & 0xFFFFFFu) << " fog=" << (ge_state.commands[0x1Fu] & 1u)
++                              << " suspicious=" << suspicious;
++                    // PSPRECOMP_GE_PROBE=x,y;x,y : framebuffer value there after this draw
++                    static const std::string probes = [] { const char *t = std::getenv("PSPRECOMP_GE_PROBE"); return std::string(t ? t : ""); }();
++                    if (!probes.empty()) {
++                        std::cerr << " tex=" << psprecomp::hex32((ge_state.commands[0xA0u] & 0xFFFFFFu) | ((ge_state.commands[0xA8u] & 0x0F0000u) << 8u))
++                                  << " fogc=" << psprecomp::hex32(ge_state.commands[0xCFu] & 0xFFFFFFu) << " fogr=" << psprecomp::hex32(ge_state.commands[0xCDu] & 0xFFFFFFu)
++                                  << ',' << psprecomp::hex32(ge_state.commands[0xCEu] & 0xFFFFFFu) << " probe=";
++                        const std::uint32_t base = 0x04000000u + ((ge_state.commands[0x9Cu] & 0x1FFFF0u)), stride = ge_state.commands[0x9Du] & 0x7FCu;
++                        const bool wide = (ge_state.commands[0xD2u] & 7u) == 3u;
++                        std::stringstream in(probes); std::string one;
++                        while (std::getline(in, one, ';')) {
++                            unsigned px = 0, py = 0; if (std::sscanf(one.c_str(), "%u,%u", &px, &py) != 2) continue;
++                            const std::uint32_t at = base + (py * stride + px) * (wide ? 4u : 2u);
++                            std::cerr << psprecomp::hex32(wide ? runtime.memory().load32(at) : runtime.memory().load16(at)) << ';';
++                        }
++                    }
++                    std::cerr << "\n";
+                     std::cerr.unsetf(std::ios::floatfield);
+                 }
+             }
+@@ -4554,7 +4618,10 @@
+                 ge_execution_stop(runtime, "GE BBOX failed at " + psprecomp::hex32(op_pc) + ": " + bbox_error);
+                 return false;
+             }
+-            ge_state.bounding_box_result = result.visible;
++            static const bool all_visible = std::getenv("SCE_BBOX_VISIBLE") != nullptr;
++            static std::uint64_t boxes = 0u, hidden = 0u; ++boxes; hidden += result.visible ? 0u : 1u;
++            if (all_visible && boxes % 1000u == 0u) std::cerr << "[bbox] tests=" << boxes << " hidden=" << hidden << "\n";
++            ge_state.bounding_box_result = result.visible || all_visible;
+             ge_state.vertex_address = result.next_vertex_address;
+             ge_state.index_address = result.next_index_address;
+             break;
+@@ -6866,7 +6933,9 @@
+             }
+             set_success(ctx);
+             const bool waited = std::exchange(display_waited_since_swap, false);
+-            if (!waited && address != 0u && display_swap_wait) {
++            const bool free_swap = sce_swap_is_free && sce_swap_is_free(rt);
++            if (free_swap) sce_menu_buttons_from = display_vblank_index + kMenuButtonHoldoff;
++            if (!waited && address != 0u && display_swap_wait && !free_swap) {
+                 display_swap_wait(rt, ctx);
+                 display_waited_since_swap = false;
+             }
+@@ -7187,7 +7256,7 @@
+             }
+             savedata_utility = SavedataUtilityState{UtilityStatus::Init, parameter, false};
+             rt.memory().store32(parameter + kUtilityCommonResultOffset, 0u);
+-            if (std::getenv("PSPRECOMP_TRACE") != nullptr) {
++            if (std::getenv("PSPRECOMP_IO_DIAG") != nullptr) {
+                 std::cerr << "[hle] savedata init mode=" << rt.memory().load32(parameter + kSavedataModeOffset)
+                           << " game=" << read_fixed_string(rt.memory(), parameter + kSavedataGameNameOffset, 13u)
+                           << " save=" << read_fixed_string(rt.memory(), parameter + kSavedataSaveNameOffset, 20u)
+@@ -7209,7 +7278,7 @@
+                 rt.memory().store32(savedata_utility.parameter_address + kUtilityCommonResultOffset, result);
+                 savedata_utility.operation_complete = true;
+                 savedata_utility.status = UtilityStatus::Quit;
+-                if (std::getenv("PSPRECOMP_TRACE") != nullptr) {
++                if (std::getenv("PSPRECOMP_IO_DIAG") != nullptr) {
+                     std::cerr << "[hle] savedata operation result=0x" << std::hex << std::uppercase << result
+                               << std::nouppercase << std::dec << "\n";
+                 }

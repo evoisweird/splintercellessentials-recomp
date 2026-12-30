@@ -1,0 +1,189 @@
+diff --git a/include/psprecomp/decoder.hpp b/include/psprecomp/decoder.hpp
+index 2a896d0..c5d4c28 100644
+--- a/include/psprecomp/decoder.hpp
++++ b/include/psprecomp/decoder.hpp
+@@ -7,7 +7,7 @@ namespace psprecomp {
+ 
+ enum class OpcodeKind {
+     Nop,
+-    Addiu, Slti, Sltiu, Andi, Ori, Xori, Lui,
++    Addi, Vi2s, Vrnd, Addiu, Slti, Sltiu, Andi, Ori, Xori, Lui,
+     Add, Addu, Sub, Subu, And, Or, Xor, Nor, Slt, Sltu, Max, Min, Movz, Movn,
+     Sll, Srl, Sra, Rotr, Sllv, Srlv, Srav, Rotrv, Clz, Clo, Ext, Ins, Seb, Seh, Bitrev, Wsbh, Wsbw, Sync,
+     Lw, Lwl, Lwr, Sw, Swl, Swr, Lh, Lhu, Sh, Lb, Lbu, Sb, Lwc1, Swc1, Cache,
+diff --git a/src/decoder.cpp b/src/decoder.cpp
+index 8a11aff..aef71d7 100644
+--- a/src/decoder.cpp
++++ b/src/decoder.cpp
+@@ -117,6 +117,7 @@ DecodedInstruction decode_allegrex(std::uint32_t word) {
+     case 0x15: d.kind = OpcodeKind::Bnel; d.mnemonic = "bnel"; break;
+     case 0x16: d.kind = OpcodeKind::Blezl; d.mnemonic = "blezl"; break;
+     case 0x17: d.kind = OpcodeKind::Bgtzl; d.mnemonic = "bgtzl"; break;
++    case 0x08: d.kind = OpcodeKind::Addi; d.mnemonic = "addi"; break;
+     case 0x09: d.kind = OpcodeKind::Addiu; d.mnemonic = "addiu"; break;
+     case 0x0A: d.kind = OpcodeKind::Slti; d.mnemonic = "slti"; break;
+     case 0x0B: d.kind = OpcodeKind::Sltiu; d.mnemonic = "sltiu"; break;
+@@ -299,6 +300,12 @@ DecodedInstruction decode_allegrex(std::uint32_t word) {
+         if (group == 3u) {
+             d.kind = OpcodeKind::Vcst;
+             d.mnemonic = "vcst";
++        } else if (group == 1u && operation == 31u) {
++            d.kind = OpcodeKind::Vi2s;
++            d.mnemonic = "vi2s";
++        } else if (group == 1u && operation <= 3u) {
++            d.kind = OpcodeKind::Vrnd;
++            d.mnemonic = "vrnd";
+         } else if (group == 1u && operation == 18u) {
+             d.kind = OpcodeKind::Vf2h;
+             d.mnemonic = "vf2h";
+diff --git a/src/program_analysis.cpp b/src/program_analysis.cpp
+index 6442e69..7452db7 100644
+--- a/src/program_analysis.cpp
++++ b/src/program_analysis.cpp
+@@ -23,7 +23,28 @@ std::vector<ExecutableRange> executable_ranges_for(const Elf32Image &elf, std::u
+         ranges.push_back({start, static_cast<std::uint32_t>(end64)});
+     }
+     std::sort(ranges.begin(), ranges.end(), [](const auto &a, const auto &b) { return a.start < b.start; });
+-    return ranges;
++
++    // Statically linked titles often use one R+X segment for code *and* data.
++    // When section headers survive, only SHF_EXECINSTR sections are code.
++    std::vector<ExecutableRange> code;
++    for (const auto &section : elf.sections()) {
++        if (section.type != 1u || (section.flags & 4u) == 0u || section.size < 4u) continue;
++        const std::uint32_t start = elf.section_runtime_address(section, load_base);
++        const std::uint32_t end = start + (section.size & ~3u);
++        const bool inside = std::any_of(ranges.begin(), ranges.end(),
++            [&](const auto &range) { return start >= range.start && end <= range.end; });
++        if (inside) code.push_back({start, end});
++    }
++    if (code.empty()) return ranges;
++    std::sort(code.begin(), code.end(), [](const auto &a, const auto &b) { return a.start < b.start; });
++    std::vector<ExecutableRange> merged;
++    for (const auto &range : code) {
++        if (!merged.empty() && range.start <= merged.back().end)
++            merged.back().end = std::max(merged.back().end, range.end);
++        else
++            merged.push_back(range);
++    }
++    return merged;
+ }
+ 
+ std::uint32_t direct_jump_target(std::uint32_t pc, const DecodedInstruction &decoded) {
+@@ -113,6 +134,7 @@ void propagate_constant(const DecodedInstruction &decoded,
+     case OpcodeKind::Lui:
+         set_constant_and_seed(constants, decoded.rt, uimm << 16u, seeds, ranges);
+         break;
++    case OpcodeKind::Addi:
+     case OpcodeKind::Addiu:
+         set_constant_and_seed(constants, decoded.rt,
+             lhs ? std::optional<std::uint32_t>(*lhs + static_cast<std::uint32_t>(simm)) : std::nullopt,
+@@ -286,6 +308,38 @@ void collect_relocated_data_code_pointers(const Elf32Image &elf,
+     }
+ }
+ 
++// Function symbols, when the title shipped with .symtab intact.
++void collect_symbol_functions(const Elf32Image &elf, std::uint32_t load_base,
++                              const std::vector<ExecutableRange> &ranges,
++                              std::map<std::uint32_t, std::string> &seeds) {
++    const auto &bytes = elf.bytes();
++    const auto word = [&](std::size_t at) {
++        return static_cast<std::uint32_t>(bytes[at]) | (static_cast<std::uint32_t>(bytes[at + 1u]) << 8u) |
++               (static_cast<std::uint32_t>(bytes[at + 2u]) << 16u) | (static_cast<std::uint32_t>(bytes[at + 3u]) << 24u);
++    };
++    for (const auto &section : elf.sections()) {
++        if (section.type != 2u) continue;
++        for (std::size_t at = section.offset; at + 16u <= std::size_t{section.offset} + section.size; at += 16u) {
++            if ((bytes[at + 12u] & 0xFu) != 2u || (bytes[at + 14u] | bytes[at + 15u]) == 0u) continue;
++            const std::uint32_t value = word(at + 4u);
++            add_seed(seeds, ranges, elf.is_psp_prx() ? value + load_base : value, "symbol_function");
++        }
++    }
++}
++
++// Non-relocatable (ET_EXEC) images carry no relocation records, so vtables,
++// callback tables and switch tables are found by scanning initialized data.
++void collect_static_data_code_pointers(const Elf32Image &elf, const GuestMemory &memory,
++                                       const std::vector<ExecutableRange> &ranges,
++                                       std::map<std::uint32_t, std::string> &seeds) {
++    if (elf.is_psp_prx()) return;
++    for (const auto &section : elf.sections()) {
++        if (section.type != 1u || (section.flags & 2u) == 0u || (section.flags & 4u) != 0u) continue;
++        for (std::uint32_t at = (section.address + 3u) & ~3u; at + 4u <= section.address + section.size; at += 4u)
++            add_seed(seeds, ranges, memory.load32(at), "static_data_code_pointer");
++    }
++}
++
+ std::map<std::uint32_t, std::string> collect_initial_seeds(const Elf32Image &elf,
+                                                            const GuestMemory &memory,
+                                                            std::uint32_t load_base,
+@@ -293,6 +347,8 @@ std::map<std::uint32_t, std::string> collect_initial_seeds(const Elf32Image &elf
+     std::map<std::uint32_t, std::string> seeds;
+     const std::uint32_t entry = elf.runtime_entry(load_base);
+     add_seed(seeds, ranges, entry, "elf_entry");
++    collect_symbol_functions(elf, load_base, ranges, seeds);
++    collect_static_data_code_pointers(elf, memory, ranges, seeds);
+ 
+     for (const auto &range : ranges) {
+         for (std::uint32_t pc = range.start; pc + 4u <= range.end; pc += 4u) {
+diff --git a/tools/codegen_main.cpp b/tools/codegen_main.cpp
+index ed94229..fd4ff12 100644
+--- a/tools/codegen_main.cpp
++++ b/tools/codegen_main.cpp
+@@ -93,6 +93,13 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
+     case psprecomp::OpcodeKind::Cache:
+         out << psprecomp::codegen::memory_ordering_statement(d.kind);
+         break;
++    case psprecomp::OpcodeKind::Addi:
++        out << "    { const std::int64_t wide = static_cast<std::int64_t>(static_cast<std::int32_t>(" << reg(d.rs)
++            << ")) + (" << imm << ");\n"
++            << "      if (wide != static_cast<std::int32_t>(wide)) { rt.arithmetic_overflow(" << psprecomp::hex32(pc)
++            << "u, " << psprecomp::hex32(d.word) << "u); return; }\n"
++            << "      ctx.set_gpr(" << d.rt << ", static_cast<std::uint32_t>(wide)); }\n";
++        break;
+     case psprecomp::OpcodeKind::Addiu: out << "    ctx.set_gpr(" << d.rt << ", " << reg(d.rs) << " + static_cast<std::uint32_t>(" << imm << "));\n"; break;
+     case psprecomp::OpcodeKind::Slti: out << "    ctx.set_gpr(" << d.rt << ", static_cast<std::int32_t>(" << reg(d.rs) << ") < " << imm << " ? 1u : 0u);\n"; break;
+     case psprecomp::OpcodeKind::Sltiu: out << "    ctx.set_gpr(" << d.rt << ", " << reg(d.rs) << " < static_cast<std::uint32_t>(" << imm << ") ? 1u : 0u);\n"; break;
+@@ -423,6 +430,33 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
+             << "      ctx.write_vfpu_vector_with_destination_prefix(vfpu_d, " << destination << "u, " << length << "u); }\n";
+         break;
+     }
++    case psprecomp::OpcodeKind::Vi2s: {
++        // Keep the high half of each 32-bit lane and pack lanes in pairs.
++        const std::uint32_t length = (((d.word >> 7u) & 1u) | (((d.word >> 15u) & 1u) << 1u)) + 1u;
++        out << "    { float vfpu_s[4]{}, vfpu_d[4]{};\n"
++            << "      ctx.read_vfpu_vector(vfpu_s, " << ((d.word >> 8u) & 0x7Fu) << "u, " << length << "u);\n"
++            << "      ctx.apply_vfpu_source_prefix(vfpu_s, " << length << "u, 0u);\n"
++            << "      for (std::uint32_t vfpu_i = 0; vfpu_i < 2u; ++vfpu_i)\n"
++            << "        vfpu_d[vfpu_i] = std::bit_cast<float>((std::bit_cast<std::uint32_t>(vfpu_s[vfpu_i * 2u]) >> 16u) |\n"
++            << "          (std::bit_cast<std::uint32_t>(vfpu_s[vfpu_i * 2u + 1u]) & 0xFFFF0000u));\n"
++            << "      ctx.write_vfpu_vector_with_destination_prefix(vfpu_d, " << (d.word & 0x7Fu) << "u, "
++            << (length > 2u ? 2u : 1u) << "u); }\n";
++        break;
++    }
++    case psprecomp::OpcodeKind::Vrnd: {
++        // vrnds (seed) is accepted but ignored: the sequence need not match hardware.
++        const std::uint32_t operation = (d.word >> 16u) & 3u;
++        const std::uint32_t length = (((d.word >> 7u) & 1u) | (((d.word >> 15u) & 1u) << 1u)) + 1u;
++        if (operation == 0u) { out << "    ctx.eat_vfpu_prefixes();\n"; break; }
++        out << "    { static std::uint32_t vfpu_seed = " << psprecomp::hex32(pc) << "u; float vfpu_d[4]{};\n"
++            << "      for (std::uint32_t vfpu_i = 0; vfpu_i < " << length << "u; ++vfpu_i) {\n"
++            << "        vfpu_seed ^= vfpu_seed << 13u; vfpu_seed ^= vfpu_seed >> 17u; vfpu_seed ^= vfpu_seed << 5u;\n"
++            << "        vfpu_d[vfpu_i] = std::bit_cast<float>("
++            << (operation == 1u ? "vfpu_seed" : operation == 2u ? "(vfpu_seed >> 9u) | 0x3F800000u" : "(vfpu_seed >> 9u) | 0x40000000u")
++            << ");\n      }\n"
++            << "      ctx.write_vfpu_vector_with_destination_prefix(vfpu_d, " << (d.word & 0x7Fu) << "u, " << length << "u); }\n";
++        break;
++    }
+     case psprecomp::OpcodeKind::Vx2i: {
+         const std::uint32_t size_code = ((d.word >> 7u) & 1u) | (((d.word >> 15u) & 1u) << 1u);
+         const std::uint32_t source_length = size_code + 1u;
+@@ -1056,7 +1090,7 @@ std::string emit_function_source(const GeneratedFunctionInput &function,
+                         if (target_is_import) {
+                             body << "    ctx.pc = " << psprecomp::hex32(target) << "u;\n"
+                                  << "    return;\n";
+-                            continue;
++                            break; // the block ends here; `continue` re-emitted this pc forever
+                         }
+                         // Otherwise run the callee inline and resume locally only
+                         // if it came back to our return address.

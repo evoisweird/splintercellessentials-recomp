@@ -1,0 +1,89 @@
+// Window, keyboard and gamepad for Linux (SDL2). Everything runs on the game thread, once per frame.
+#include "base/display_window.hpp"
+#include <SDL.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <string>
+namespace vcs {
+namespace {
+SDL_Window *window; SDL_Renderer *renderer; SDL_Texture *texture; SDL_GameController *pad;
+std::uint32_t texture_w, texture_h; bool closed; HostInputState input;
+enum : std::uint32_t { Select = 1, Start = 8, Up = 0x10, Right = 0x20, Down = 0x40, Left = 0x80, L = 0x100, R = 0x200,
+                       Triangle = 0x1000, Circle = 0x2000, Cross = 0x4000, Square = 0x8000 };
+std::uint8_t axis(float v) { return static_cast<std::uint8_t>(std::clamp(std::lround(128.0f + v * 127.0f), 0l, 255l)); }
+void poll() {
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+        if (e.type == SDL_QUIT) closed = true;
+        else if (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.scancode == SDL_SCANCODE_F11)
+            SDL_SetWindowFullscreen(window, SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+        else if (e.type == SDL_CONTROLLERDEVICEADDED && !pad) pad = SDL_GameControllerOpen(e.cdevice.which);
+        else if (e.type == SDL_CONTROLLERDEVICEREMOVED && pad && !SDL_GameControllerGetAttached(pad)) { SDL_GameControllerClose(pad); pad = nullptr; }
+    }
+    HostInputState s{}; float x = 0, y = 0, cx = 0, cy = 0;
+    const Uint8 *k = SDL_GetKeyboardState(nullptr);
+    const auto key = [&](SDL_Scancode c, std::uint32_t b) { if (k[c]) s.buttons |= b; };
+    key(SDL_SCANCODE_UP, Up); key(SDL_SCANCODE_DOWN, Down); key(SDL_SCANCODE_LEFT, Left); key(SDL_SCANCODE_RIGHT, Right);
+    key(SDL_SCANCODE_SPACE, Cross); key(SDL_SCANCODE_E, Square); key(SDL_SCANCODE_R, Triangle); key(SDL_SCANCODE_C, Circle);
+    key(SDL_SCANCODE_Q, L); key(SDL_SCANCODE_F, R); key(SDL_SCANCODE_RETURN, Start); key(SDL_SCANCODE_ESCAPE, Start);
+    key(SDL_SCANCODE_TAB, Select); key(SDL_SCANCODE_BACKSPACE, Select);
+    x += k[SDL_SCANCODE_D] - k[SDL_SCANCODE_A]; y += k[SDL_SCANCODE_S] - k[SDL_SCANCODE_W];
+    cx += k[SDL_SCANCODE_L] - k[SDL_SCANCODE_J]; cy += k[SDL_SCANCODE_K] - k[SDL_SCANCODE_I];
+    if (pad) {
+        const auto button = [&](SDL_GameControllerButton c, std::uint32_t b) { if (SDL_GameControllerGetButton(pad, c)) s.buttons |= b; };
+        button(SDL_CONTROLLER_BUTTON_A, Cross); button(SDL_CONTROLLER_BUTTON_B, Circle); button(SDL_CONTROLLER_BUTTON_X, Square);
+        button(SDL_CONTROLLER_BUTTON_Y, Triangle); button(SDL_CONTROLLER_BUTTON_LEFTSHOULDER, L); button(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, R);
+        button(SDL_CONTROLLER_BUTTON_START, Start); button(SDL_CONTROLLER_BUTTON_BACK, Select);
+        button(SDL_CONTROLLER_BUTTON_DPAD_UP, Up); button(SDL_CONTROLLER_BUTTON_DPAD_DOWN, Down);
+        button(SDL_CONTROLLER_BUTTON_DPAD_LEFT, Left); button(SDL_CONTROLLER_BUTTON_DPAD_RIGHT, Right);
+        if (SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 12000) s.buttons |= L;
+        if (SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 12000) s.buttons |= R;
+        const auto stick = [&](SDL_GameControllerAxis a) { const float v = SDL_GameControllerGetAxis(pad, a) / 32767.0f; return std::fabs(v) < 0.18f ? 0.0f : v; };
+        x += stick(SDL_CONTROLLER_AXIS_LEFTX); y += stick(SDL_CONTROLLER_AXIS_LEFTY);
+        cx += stick(SDL_CONTROLLER_AXIS_RIGHTX); cy += stick(SDL_CONTROLLER_AXIS_RIGHTY);
+    }
+    // The game turns its camera with "hold Circle + stick"; the right stick and IJKL do that chord.
+    if (cx != 0.0f || cy != 0.0f) { s.buttons |= Circle; x = cx; y = cy; }
+    s.analog_x = axis(x); s.analog_y = axis(y); input = s;
+}
+}
+bool display_window_enabled() {
+    static const bool enabled = [] { const char *t = std::getenv("PSPRECOMP_WINDOW"); return t && std::string(t) != "0"; }();
+    return enabled;
+}
+void display_window_start() {
+    if (!display_window_enabled() || window) return;
+    SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "0");
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) { std::cerr << "[window] " << SDL_GetError() << "\n"; closed = true; return; }
+    const char *t = std::getenv("PSPRECOMP_WINDOW_SCALE"); const int scale = std::clamp(t ? std::atoi(t) : 3, 1, 8);
+    window = SDL_CreateWindow("Splinter Cell Essentials", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 480 * scale, 272 * scale, SDL_WINDOW_RESIZABLE);
+    if (window) renderer = SDL_CreateRenderer(window, -1, 0);
+    if (!renderer) { std::cerr << "[window] " << SDL_GetError() << "\n"; closed = true; return; }
+    SDL_RenderSetLogicalSize(renderer, 480, 272);
+}
+void display_window_set_status(const char *) {}
+void display_window_set_aspect_lock(bool) noexcept {}
+void display_window_present(const psprecomp::GuestMemory &memory, const FramebufferDescription &d) {
+    if (!renderer) return;
+    if (d.address != 0u && d.stride != 0u) display_window_present_rgba(decode_framebuffer_rgba(memory, d), d.width, d.height); else poll();
+}
+void display_window_present_rgba(std::span<const std::byte> rgba, std::uint32_t w, std::uint32_t h) {
+    if (!renderer) return;
+    if (!texture || w != texture_w || h != texture_h) {
+        if (texture) SDL_DestroyTexture(texture);
+        texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, static_cast<int>(w), static_cast<int>(h));
+        SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_NONE); SDL_SetTextureScaleMode(texture, SDL_ScaleModeLinear); texture_w = w; texture_h = h;
+    }
+    SDL_UpdateTexture(texture, nullptr, rgba.data(), static_cast<int>(w * 4u));
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255); SDL_RenderClear(renderer); SDL_RenderCopy(renderer, texture, nullptr, nullptr); SDL_RenderPresent(renderer);
+    poll();
+}
+DisplayWindowSurface display_window_surface() { return {}; }
+std::uint32_t display_window_buttons() { return input.buttons; }
+void display_window_analog(std::uint8_t &x, std::uint8_t &y) { x = input.analog_x; y = input.analog_y; }
+HostInputState display_window_input() { return input; }
+bool display_window_close_requested() { return closed; }
+void display_window_shutdown() { if (window) SDL_Quit(); window = nullptr; renderer = nullptr; texture = nullptr; pad = nullptr; }
+}

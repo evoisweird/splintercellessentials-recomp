@@ -1,0 +1,61 @@
+# Splinter Cell Essentials (PSP) on Linux
+
+The PSP game translated ahead of time from its MIPS code to C++ and run natively, using
+[PSPRecomp](https://github.com/jessicanataliagta/PSPRecomp) (MIT) and a host built on its GTA profile.
+
+**This repository holds no game files.** You need your own disc image of ULUS-10070
+(1,812,267,008 bytes). Don't publish `game/`, `generated*/` or `analysis/`: they are, or are made
+from, the game.
+
+## Rebuild from nothing
+
+Needs Fedora 45 or similar with `podman`, `python3`, SDL2 and ffmpeg libraries, internet for the
+container's first build, and about 3 GB of space.
+
+    ./rebuild.sh /path/to/disc.iso
+
+The game runs outside the container, so the PC's ffmpeg and SDL2 must be the same major versions as
+the container's (`Containerfile`: Fedora 45). After a Fedora upgrade, change the version there, run
+`podman build -t splintercell-dev -f Containerfile .`, delete `build/game` and rebuild.
+
+After changing only `host/`, the same script compiles just what changed.
+
+## Play
+
+    ./play.sh                    # from the menu
+    ./play.sh 01_1_1_COLUMBIA    # straight into a mission; names in maps.txt
+
+Keys are listed at the top of `play.sh`. The log is `logs/play.txt`.
+
+**Your save is `host/SAVEDATA/`.** It is not in this repository, so back it up separately.
+
+## What is where
+
+| Path | What |
+|---|---|
+| `host/main.cpp` | Does the disc launcher's job: starts the menu or mission program, passes the hand-over record between them, picks the videos, Quit |
+| `host/movies.*` | The videos, with subtitles |
+| `host/sce_hle.inc` | System calls this game needs beyond the GTA profile |
+| `host/sdl_*` | Window, keyboard, gamepad, sound device |
+| `host/base/` | PSPRecomp's GTA host with this game's changes (system calls, graphics, sound mixer) |
+| `patches/host_base.patch` | Those changes only, against `make_host.py` + `patch_host.py` output |
+| `patches/psprecomp.patch` | Fixes to the translator |
+| `third_party/` | The PSPRecomp version used (f6e7d41), without its GTA code |
+| `scripts/` | Test and inspection tools; the `*test.sh` ones run the game with a hidden window |
+
+## Worth knowing
+
+- The disc has two programs: `SPLINTERCELL.PRX` (missions) and `SPLINTERCELL_M.PRX` (menu and the
+  two-player maps). Each becomes its own executable, and one starts the other.
+- Level walls are GE Bezier patches. The game swaps buffers without waiting for vblank, so the host paces it.
+- Saving and loading reread the level in an unpaced loop. The sound mixer skips that backlog, and
+  Start and Select are held back for 15 vblanks after it (the game breaks if they're down on the first frame).
+- Late sound buffers (under 20 ms) join the previous one; restarting the stream instead is heard as crackle.
+- Quit Game in a mission closes the program. On a PSP it returns to the menu.
+- Use two thirds of the CPU threads for drawing; using all of them makes frames stall.
+
+## Not done
+
+- Multiplayer: the game is told the wireless switch is off.
+- The picture is drawn at the PSP's 480x272.
+- Later missions were only test-run for about 10 seconds each; the ending was tested by faking the hand-over.

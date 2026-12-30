@@ -1,0 +1,9 @@
+#!/bin/sh
+# play.sh            - start the game from its menu, in a window
+# Space, C or Enter skips a video (not the ending).
+# play.sh MISSION    - skip the menu, e.g. ./play.sh 01_1_1_COLUMBIA (names are in maps.txt)
+# WASD move, IJKL camera, Space=X, C=Circle, E=Square, R=Triangle, Q/F=L/R, arrows=D-pad, Enter=Start, Tab=Select, F11=full screen
+cd "$(dirname "$0")" || exit 1; mkdir -p logs
+# Drawing threads: two thirds of the CPU threads; using all of them makes frames stall.
+t=$(( $(nproc) * 2 / 3 )); [ "$t" -ge 1 ] || t=1
+exec env PSPRECOMP_WINDOW=1 PSPRECOMP_RASTER_THREADS="${PSPRECOMP_RASTER_THREADS:-$t}" ${1:+SCE_MAP="$1"} build/game/splintercell game > logs/play.txt 2>&1

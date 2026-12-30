@@ -1,0 +1,17 @@
+# The game itself and everything made from it: rebuilt from your own disc by rebuild.sh
+/game/
+/disc/
+/generated/
+/generated_m/
+/analysis/
+/standins/
+*.iso
+*.ISO
+*.PRX
+# Saves, builds, logs, and the unpacked tool
+/host/SAVEDATA/
+/host/VCSAudio.log
+/build/
+/logs/
+/tools/
+__pycache__/
