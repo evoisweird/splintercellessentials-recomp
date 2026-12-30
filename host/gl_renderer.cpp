@@ -1,7 +1,9 @@
 // OpenGL 4.5 renderer; see gl_renderer.hpp. One shader covers every PSP drawing state.
 //
 // Each PSP picture in video memory ("surface") becomes a texture SCALE times its size. Row 0 is the top row, so
-// PSP coordinates are used unchanged. Colours are kept at 8 bits; depth keeps the PSP's 16-bit steps, so
+// PSP coordinates are used unchanged. In a wide window the pictures get more pixels across: PSP column 0..480 is
+// then the whole width. The game's own view is widened to fit (main.cpp); HUD and menus keep their shape in the
+// middle, see hud(). Colours are kept at 8 bits; depth keeps the PSP's 16-bit steps, so
 // surfaces that touch resolve the same way as on the PSP.
 #include "gl_renderer.hpp"
 #include "settings.hpp"
@@ -37,7 +39,7 @@ struct Functions {
     GL_LIST(X)
 #undef X
 } gl;
-struct Surface { unsigned color{}, fbo{}; std::uint32_t stride{}, rows{272}, format{}, bpp{2}; std::uint64_t depth{~0ull}; std::vector<std::uint8_t> seen; };   // seen: the PSP's memory at the last look
+struct Surface { unsigned color{}, fbo{}; std::uint32_t stride{}, rows{272}, format{}, bpp{2}; bool screen{}; std::uint64_t depth{~0ull}; std::vector<std::uint8_t> seen; };   // seen: the PSP's memory at the last look
 struct Texture { unsigned id{}; std::uint64_t contents{}; std::uint32_t list{}, frame{}, bytes{}; };
 struct Block {                       // std140, one per draw
     float fix_source[4], fix_dest[4], env[4], fog[4];
@@ -45,7 +47,7 @@ struct Block {                       // std140, one per draw
     float target[4];
 };
 constexpr std::size_t kRing = 24u << 20u; constexpr int kFrames = 3;
-SDL_Window *window; SDL_GLContext context; bool active; int scale = 1, fixed_scale, compare;
+SDL_Window *window; SDL_GLContext context; bool active; int scale = 1, across = 8, fixed_scale, fixed_aspect, compare; float wide = 1;   // pixels per PSP pixel: scale down, across/8 sideways
 std::map<std::uint32_t, Surface> surfaces; std::map<std::uint64_t, Surface> parked;   // parked: same place, another width
 std::map<std::uint64_t, unsigned> depths;                                          // by address and width
 std::unordered_map<std::uint64_t, Texture> textures;
@@ -53,6 +55,8 @@ std::uint32_t list_number = 1, frame_number = 1; std::size_t texture_bytes;
 unsigned program, vao, samplers[8], snapshot, snapshot_w, upload, upload_w, upload_h, upload_fbo, small_tex, small_fbo;
 unsigned ring[kFrames]; std::byte *ring_at[kFrames]; GLsync ring_fence[kFrames]; int ring_now; std::size_t ring_used;
 std::set<std::string> told; const psprecomp::GuestMemory *guest;
+int px(int x) { return x * across / 8; }                                              // PSP column -> pixel
+float hud(float x) { return 240.0f + (x - 240.0f) / wide; }                           // column of the HUD's 480:272 -> column of the whole picture
 void tell(const std::string &what) { if (told.insert(what).second) std::cerr << "[gl] " << what << "\n"; }
 
 const char *kVertex = R"(#version 450 core
@@ -82,10 +86,10 @@ uint raw(uvec4 c, int f) {
 }
 // One texel of a surface, read the way the texture format says. mode: clear, fog, surface format, texture format
 vec4 texel(ivec2 at) {
-    ivec2 n = size.xy * size.z;
+    ivec2 n = ivec2(size.x * size.w / 8, size.y * size.z);
     at.x = wrap.x != 0 ? clamp(at.x, 0, n.x - 1) : int(mod(float(at.x), float(n.x)));
     at.y = wrap.y != 0 ? clamp(at.y, 0, n.y - 1) : int(mod(float(at.y), float(n.y)));
-    vec4 c = bytes(texelFetch(surf, at + origin.xy * size.z, 0));
+    vec4 c = bytes(texelFetch(surf, at + ivec2(origin.x * size.w / 8, origin.y * size.z), 0));
     if (mode.w == mode.z) {
         if (mode.z == 0) c.a = 255.0; else if (mode.z == 1) c.a = c.a >= 128.0 ? 255.0 : 0.0;
         return c;
@@ -98,7 +102,7 @@ vec4 texel(ivec2 at) {
     return c;
 }
 vec4 surface(vec2 uv) {
-    vec2 p = uv * float(size.z);
+    vec2 p = uv * vec2(float(size.w) / 8.0, float(size.z));
     if (wrap.z == 0) return texel(ivec2(floor(p)));
     p -= 0.5; ivec2 b = ivec2(floor(p)); vec2 f = fract(p);
     return floor(mix(mix(texel(b), texel(b + ivec2(1, 0)), f.x), mix(texel(b + ivec2(0, 1)), texel(b + ivec2(1, 1)), f.x), f.y) + 0.5);
@@ -155,7 +159,7 @@ unsigned make_texture(GLenum format, int w, int h) {
     return t;
 }
 void make_surface_image(Surface &s) {
-    s.color = make_texture(GL_RGBA8, static_cast<int>(s.stride) * scale, static_cast<int>(s.rows) * scale);
+    s.color = make_texture(GL_RGBA8, px(static_cast<int>(s.stride)), static_cast<int>(s.rows) * scale);
     gl.CreateFramebuffers(1, &s.fbo); gl.NamedFramebufferTexture(s.fbo, GL_COLOR_ATTACHMENT0, s.color, 0); s.depth = ~0ull;
     const float black[4]{0, 0, 0, 1}; gl.Disable(GL_SCISSOR_TEST); gl.ColorMask(1, 1, 1, 1);
     gl.ClearNamedFramebufferfv(s.fbo, GL_COLOR, 0, black);
@@ -193,7 +197,12 @@ void take_guest_writes(std::uint32_t base, Surface &s) {
     unsigned t = make_texture(GL_RGBA8, w, h), f = 0; gl.CreateFramebuffers(1, &f); gl.NamedFramebufferTexture(f, GL_COLOR_ATTACHMENT0, t, 0);
     gl.TextureSubImage2D(t, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
     gl.Disable(GL_SCISSOR_TEST); gl.ColorMask(1, 1, 1, 1);
-    gl.BlitNamedFramebuffer(f, s.fbo, left, top, right, bottom, left * scale, top * scale, right * scale, bottom * scale, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    const auto column = [&](int x) { return s.screen && across != 8 * scale ? static_cast<int>(std::lround(hud(static_cast<float>(x)) * static_cast<float>(across) / 8.0f)) : px(x); };
+    if (s.screen && wide > 1.0f) {     // loading pictures keep their shape
+        right = std::min(right, 480); left = std::min(left, right);
+        if (right - left == 480 && bottom - top > 200) { const float black[4]{0, 0, 0, 1}; gl.ClearNamedFramebufferfv(s.fbo, GL_COLOR, 0, black); }
+    }
+    gl.BlitNamedFramebuffer(f, s.fbo, left, top, right, bottom, column(left), top * scale, column(right), bottom * scale, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     gl.DeleteFramebuffers(1, &f); gl.DeleteTextures(1, &t);
 }
 void remember_guest() {
@@ -214,7 +223,7 @@ Surface &target_surface(const GlState &g, int &x, int &y) {
         if (guest) if (const std::uint8_t *now = guest->raw_pointer(0x04000000u + base, row * s.rows)) s.seen.assign(now, now + row * s.rows);
         return s;
     }
-    s = Surface{}; s.stride = g.fb_stride; s.format = g.fb_format; s.bpp = bpp; make_surface_image(s); take_guest_writes(base, s);
+    s = Surface{}; s.stride = g.fb_stride; s.format = g.fb_format; s.bpp = bpp; s.screen = s.stride == 512u && (base == 0u || base == 0x44000u); make_surface_image(s); take_guest_writes(base, s);
     y = 0; x = static_cast<int>(g.fb % row / bpp);
     std::cerr << "[gl] picture at " << base << ", " << s.stride << " wide, format " << s.format << "\n";
     return s;
@@ -224,7 +233,7 @@ void attach_depth(Surface &s, std::uint32_t address, std::uint32_t width) {
     if (s.depth == key) return;
     unsigned &d = depths[key];
     if (d == 0u) {
-        d = make_texture(GL_DEPTH_COMPONENT32F, static_cast<int>(width) * scale, 272 * scale);
+        d = make_texture(GL_DEPTH_COMPONENT32F, px(static_cast<int>(width)), 272 * scale);
         gl.NamedFramebufferTexture(s.fbo, GL_DEPTH_ATTACHMENT, d, 0);
         const float zero = 0; gl.Disable(GL_SCISSOR_TEST); gl.DepthMask(1); gl.ClearNamedFramebufferfv(s.fbo, GL_DEPTH, 0, &zero);
     } else gl.NamedFramebufferTexture(s.fbo, GL_DEPTH_ATTACHMENT, d, 0);
@@ -238,10 +247,20 @@ void next_ring() {
         gl.DeleteSync(ring_fence[ring_now]); ring_fence[ring_now] = nullptr;
     }
 }
-void set_scale(int wanted) {
+// The picture's shape for a window: 480:272 unless the window (or the chosen aspect ratio) is wider.
+float shape(int ww, int wh) {
+    if (compare > 0 || ww <= 0 || wh <= 0) return 1.0f;
+    constexpr float shapes[4]{0.0f, 480.0f / 272.0f, 43.0f / 18.0f, 32.0f / 9.0f};   // 43:18 is 3440 x 1440
+    const float w = (fixed_aspect ? shapes[fixed_aspect] : static_cast<float>(ww) / static_cast<float>(wh)) * 272.0f / 480.0f;
+    return w < 1.02f ? 1.0f : std::min(w, 2.2f);
+}
+void set_size(int wanted, float wanted_wide) {
     wanted = std::clamp(wanted, 1, 8);
-    if (wanted == scale) return;
-    const int old = scale; scale = wanted;
+    // Whole eighths, so that everything 8 PSP pixels wide stays on whole pixels.
+    const int sideways = wanted_wide > 1.0f ? static_cast<int>(std::lround(static_cast<float>(wanted) * wanted_wide * 8.0f)) : wanted * 8;
+    wide = wanted_wide;
+    if (wanted == scale && sideways == across) return;
+    const int old = scale, old_across = across; scale = wanted; across = sideways;
     for (auto &d : depths) gl.DeleteTextures(1, &d.second);
     for (auto &p : parked) { gl.DeleteFramebuffers(1, &p.second.fbo); gl.DeleteTextures(1, &p.second.color); }
     parked.clear();
@@ -250,17 +269,19 @@ void set_scale(int wanted) {
         const Surface was = s; make_surface_image(s);
         const int w = static_cast<int>(s.stride), h = static_cast<int>(s.rows);
         gl.NamedFramebufferTexture(was.fbo, GL_DEPTH_ATTACHMENT, 0, 0);
-        gl.BlitNamedFramebuffer(was.fbo, s.fbo, 0, 0, w * old, h * old, 0, 0, w * scale, h * scale, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+        gl.BlitNamedFramebuffer(was.fbo, s.fbo, 0, 0, w * old_across / 8, h * old, 0, 0, px(w), h * scale, GL_COLOR_BUFFER_BIT, GL_LINEAR);
         gl.DeleteFramebuffers(1, &was.fbo); gl.DeleteTextures(1, &was.color);
     }
     if (snapshot) { gl.DeleteTextures(1, &snapshot); snapshot = 0u; }
-    std::cerr << "[gl] drawing at " << 480 * scale << "x" << 272 * scale << "\n";
+    std::cerr << "[gl] drawing at " << px(480) << "x" << 272 * scale << "\n";
 }
-// Shows part of a framebuffer (top row first) as large as fits in the window, then flips.
-void show(unsigned fbo, int x, int y, int w, int h) {
+// Shows part of a framebuffer (top row first) as large as fits in the window, then flips. ratio: width / height to show it in
+void show(unsigned fbo, int x, int y, int w, int h, float ratio) {
     int ww = 0, wh = 0; SDL_GL_GetDrawableSize(window, &ww, &wh);
     if (ww > 0 && wh > 0) {
-        int dw = ww, dh = ww * 272 / 480; if (dh > wh) { dh = wh; dw = wh * 480 / 272; }
+        int dw = ww, dh = static_cast<int>(static_cast<float>(ww) / ratio + 0.01f); if (dh > wh) { dh = wh; dw = static_cast<int>(static_cast<float>(wh) * ratio + 0.01f); }
+        if (ww - dw <= 2) dw = ww;
+        if (wh - dh <= 2) dh = wh;
         const int dx = (ww - dw) / 2, dy = (wh - dh) / 2; const float black[4]{0, 0, 0, 1};
         gl.Disable(GL_SCISSOR_TEST); gl.ColorMask(1, 1, 1, 1); gl.ClearNamedFramebufferfv(0, GL_COLOR, 0, black);
         gl.BlitNamedFramebuffer(fbo, 0, x, y, x + w, y + h, dx, dy + dh, dx + dw, dy, GL_COLOR_BUFFER_BIT, dw == w && dh == h ? GL_NEAREST : GL_LINEAR);
@@ -274,7 +295,7 @@ void show(unsigned fbo, int x, int y, int w, int h) {
         o << "P6\n" << ww << " " << wh << "\n255\n"; for (int y = wh; y-- > 0;) o.write(reinterpret_cast<const char *>(&rgb[static_cast<std::size_t>(y) * ww * 3u]), ww * 3);
     }
     SDL_GL_SwapWindow(window);
-    if (fixed_scale != 0) set_scale(fixed_scale); else if (wh > 0) set_scale((wh + 271) / 272);
+    if (wh > 0) set_size(fixed_scale ? fixed_scale : (wh + 271) / 272, shape(ww, wh));
     next_ring(); ++frame_number;
     if (texture_bytes > (1u << 30u) || frame_number % 600u == 0u)     // drop pictures unused for 10 seconds
         for (auto it = textures.begin(); it != textures.end();)
@@ -284,6 +305,8 @@ void rgba_floats(std::uint32_t c, float *out) { for (int i = 0; i < 4; ++i) out[
 // SCE_GL_STEP=VBLANK (with SCE_GL_COMPARE): from then on for two vblanks, compares after every draw and names the draws that part ways.
 int step_state; std::string step_text; std::uint32_t step_base; int step_draw; std::map<std::uint32_t, double> step_off;
 void step_check() {
+    static const bool all = std::getenv("SCE_GL_STEP_ALL") != nullptr;    // just list every draw
+    if (all) { if (!step_text.empty()) std::cerr << "[gl-step] " << step_text << "\n"; step_text.clear(); return; }
     if (step_state != 1 || step_text.empty() || !guest) return;
     const auto it = surfaces.find(step_base); if (it == surfaces.end()) return;
     const Surface &s = it->second; const int w = static_cast<int>(s.stride), h = static_cast<int>(s.rows);
@@ -328,14 +351,15 @@ bool gl_start(SDL_Window *w) {
     }
     small_tex = make_texture(GL_RGBA8, 480, 272); gl.CreateFramebuffers(1, &small_fbo); gl.NamedFramebufferTexture(small_fbo, GL_COLOR_ATTACHMENT0, small_tex, 0);
     if (const char *t = std::getenv("SCE_GL_COMPARE")) compare = std::atoi(t);
-    fixed_scale = settings().scale;
+    fixed_scale = settings().scale; fixed_aspect = settings().aspect;
     if (const char *t = std::getenv("SCE_GL_SCALE")) fixed_scale = std::clamp(std::atoi(t), 0, 8);
     if (compare > 0) fixed_scale = 1;
-    int wh = 0; SDL_GL_GetDrawableSize(window, nullptr, &wh); set_scale(fixed_scale ? fixed_scale : (wh + 271) / 272);
-    std::cerr << "[gl] " << reinterpret_cast<const char *>(gl.GetString(GL_RENDERER)) << ", " << 480 * scale << "x" << 272 * scale << "\n";
+    int ww = 0, wh = 0; SDL_GL_GetDrawableSize(window, &ww, &wh); set_size(fixed_scale ? fixed_scale : (wh + 271) / 272, shape(ww, wh));
+    std::cerr << "[gl] " << reinterpret_cast<const char *>(gl.GetString(GL_RENDERER)) << ", " << px(480) << "x" << 272 * scale << "\n";
     return active = true;
 }
-void gl_set_scale(int wanted) { if (compare <= 0 && !std::getenv("SCE_GL_SCALE")) fixed_scale = std::clamp(wanted, 0, 8); }
+void gl_set_size(int wanted, int aspect) { fixed_aspect = std::clamp(aspect, 0, 3); if (compare <= 0 && !std::getenv("SCE_GL_SCALE")) fixed_scale = std::clamp(wanted, 0, 8); }
+float gl_wide() noexcept { return active ? wide : 1.0f; }
 void gl_stop() noexcept { if (context) SDL_GL_DeleteContext(context); context = nullptr; active = false; }
 bool gl_has_surface(std::uint32_t address) noexcept { int x, y; return (address & 0x0F000000u) == 0x04000000u && find_surface(address, x, y) != nullptr; }
 unsigned gl_find_texture(std::uint64_t key, bool &check) {
@@ -358,15 +382,45 @@ GlListScope::GlListScope(const psprecomp::GuestMemory &memory) {
     for (auto &[base, s] : surfaces) take_guest_writes(base, s);
 }
 GlListScope::~GlListScope() { if (active && compare > 0) remember_guest(); }   // the CPU renderer drew there too
+// Moves HUD and menu pieces from the PSP's 480:272 to the middle of a wide picture. Null if nothing has to change; may add to count.
+const GlVertex *fit_wide(const GlState &g, const GlVertex *vertices, std::size_t &count) {
+    if (g.kind == 0 || (g.kind == 1 && (g.clear || g.from_surface))) return nullptr;
+    static std::vector<GlVertex> out; out.assign(vertices, vertices + count);
+    const std::size_t group = g.kind != 3 && count % 6u == 0u ? 6u : count, all = count;
+    for (std::size_t i = 0; i < all; i += group) {
+        float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, u0 = 1e9f, u1 = -1e9f;
+        for (std::size_t k = i; k < i + group; ++k) { const GlVertex &v = out[k]; x0 = std::min(x0, v.x); x1 = std::max(x1, v.x); y0 = std::min(y0, v.y); y1 = std::max(y1, v.y); u0 = std::min(u0, v.u); u1 = std::max(u1, v.u); }
+        const bool at_left = x0 < 0.5f, at_right = x1 > 479.5f, plain = !g.texture || u1 - u0 < 2.5f;
+        if (g.kind != 3 && at_left && at_right) {
+            if (plain) continue;        // bars and backgrounds that look the same all along use the whole width
+            if (g.kind == 1 && !g.clamp_u && u1 - u0 > static_cast<float>(g.tex_width)) {     // the grain in the goggles' picture: more of it, not wider
+                const float middle = (u0 + u1) * 0.5f;
+                for (std::size_t k = i; k < i + group; ++k) { GlVertex &v = out[k]; v.u = middle + (v.u - middle) * wide; v.clamp[0] = -1e9f; v.clamp[2] = 1e9f; }
+                continue;
+            }
+        }
+        // Large pieces that end at the PSP's edge (the scope's dark surround, the backdrop of the menu's logo) go on to the window's edge.
+        const bool extend = g.kind == 2 && group == 6u && !plain && at_left != at_right && x1 - x0 >= 100.0f && y1 - y0 >= 20.0f;
+        for (std::size_t k = i; extend && k < i + group; ++k) {
+            GlVertex v = out[k]; const float edge = at_left ? x0 : x1; float at_edge = v.u;
+            for (std::size_t j = i; j < i + group; ++j) if (out[j].x == edge) at_edge = out[j].u;
+            const bool here = v.x == edge; v.u = at_edge <= (u0 + u1) * 0.5f ? at_edge + 1.0f : at_edge - 1.0f;
+            v.x = here ? hud(edge) : at_left ? 0.0f : 480.0f; out.push_back(v);
+        }
+        for (std::size_t k = i; k < i + group; ++k) out[k].x = hud(out[k].x);
+    }
+    count = out.size(); return out.data();
+}
 void gl_draw(const GlState &g, const GlVertex *vertices, std::size_t count) {
     if (count == 0u || g.fb_stride == 0u) return;
     if (g.texture && !g.from_surface && g.tex_id == 0u) { tell("a texture could not be read"); return; }
     int tx = 0, ty = 0, sx = 0, sy = 0;
     Surface &target = target_surface(g, tx, ty);
+    const GlVertex *const moved = wide > 1.0f && target.screen ? fit_wide(g, vertices, count) : nullptr;
     if (step_state == 1) {
         step_check(); ++step_draw; char t[400]; const GlVertex &v = vertices[0], &e = vertices[count > 2 ? 2 : 0];
-        std::snprintf(t, sizeof t, "#%d fb %x+%d fmt %u n %zu clear %d%d%d tex %d surf %d at %x fmt %u %ux%u lin %d fn %u a%d d%d blend %d %u/%u/%u fix %x %x at %d %u %u z %d%d%u scis %d,%d-%d,%d xy %.1f,%.1f-%.1f,%.1f uv %.1f,%.1f-%.1f,%.1f col %x clut %u&%x|%x",
-            step_draw, g.fb, tx, g.fb_format, count, g.clear, g.clear_color, g.clear_alpha, g.texture, g.from_surface, g.tex_address, g.tex_format, g.tex_width, g.tex_height, g.linear, g.texture_func, g.texture_alpha, g.texture_double,
+        std::snprintf(t, sizeof t, "#%d kind %d fb %x+%d fmt %u n %zu clear %d%d%d tex %d surf %d at %x fmt %u %ux%u lin %d fn %u a%d d%d blend %d %u/%u/%u fix %x %x at %d %u %u z %d%d%u scis %d,%d-%d,%d xy %.1f,%.1f-%.1f,%.1f uv %.1f,%.1f-%.1f,%.1f col %x clut %u&%x|%x",
+            step_draw, g.kind, g.fb, tx, g.fb_format, count, g.clear, g.clear_color, g.clear_alpha, g.texture, g.from_surface, g.tex_address, g.tex_format, g.tex_width, g.tex_height, g.linear, g.texture_func, g.texture_alpha, g.texture_double,
             g.blend, g.equation, g.source, g.dest, g.fix_source, g.fix_dest, g.alpha_test, g.alpha_func, g.alpha_ref, g.depth_test, g.depth_write, g.depth_func, g.x0, g.y0, g.x1, g.y1, v.x, v.y, e.x, e.y, v.u, v.v, e.u, e.v, v.rgba, g.clut_shift, g.clut_mask, g.clut_start);
         step_text = t; for (auto &[base, o] : surfaces) if (&o == &target) step_base = base;
     }
@@ -378,7 +432,7 @@ void gl_draw(const GlState &g, const GlVertex *vertices, std::size_t count) {
     if (g.texture && g.from_surface && (from = find_surface(g.tex_address, sx, sy)) != nullptr) {
         unsigned read = from->color;
         if (from == &target) {                              // drawing onto the picture being read: read a copy
-            const int w = static_cast<int>(from->stride) * scale, h = static_cast<int>(from->rows) * scale;
+            const int w = px(static_cast<int>(from->stride)), h = static_cast<int>(from->rows) * scale;
             if (snapshot == 0u || snapshot_w != from->stride) { if (snapshot) gl.DeleteTextures(1, &snapshot); snapshot = make_texture(GL_RGBA8, w, h); snapshot_w = from->stride; }
             gl.CopyImageSubData(from->color, GL_TEXTURE_2D, 0, 0, 0, 0, snapshot, GL_TEXTURE_2D, 0, 0, 0, 0, w, h, 1); read = snapshot;
         }
@@ -390,7 +444,7 @@ void gl_draw(const GlState &g, const GlVertex *vertices, std::size_t count) {
     four(b.tex, g.texture ? (from ? 2u : 1u) : 0u, g.texture_func, g.texture_alpha, g.texture_double);
     four(b.alpha, g.alpha_test, g.alpha_func, g.alpha_ref, g.alpha_mask); four(b.blend, g.blend && g.equation < 3u, g.source, g.dest, g.equation);
     four(b.clut, g.clut_shift, g.clut_mask, g.clut_start, g.clut_wrap); four(b.mode, g.clear, g.fog, from ? from->format : 0u, g.tex_format);
-    four(b.wrap, g.clamp_u, g.clamp_v, g.linear, 0u); four(b.size, g.tex_width, g.tex_height, static_cast<std::uint32_t>(scale), 0u);
+    four(b.wrap, g.clamp_u, g.clamp_v, g.linear, 0u); four(b.size, g.tex_width, g.tex_height, static_cast<std::uint32_t>(scale), static_cast<std::uint32_t>(across));
     four(b.origin, static_cast<std::uint32_t>(sx), static_cast<std::uint32_t>(sy), g.fb_format, 0u);
     b.target[0] = static_cast<float>(tx); b.target[1] = static_cast<float>(ty); b.target[2] = static_cast<float>(target.stride); b.target[3] = static_cast<float>(target.rows);
 
@@ -399,12 +453,14 @@ void gl_draw(const GlState &g, const GlVertex *vertices, std::size_t count) {
     if (bytes + sizeof(Block) + 512u > kRing) return;
     std::memcpy(ring_at[ring_now] + ring_used, &b, sizeof b); gl.BindBufferRange(GL_UNIFORM_BUFFER, 0, ring[ring_now], static_cast<GLintptr>(ring_used), sizeof b);
     ring_used += (sizeof b + 255u) & ~std::size_t{255u};
-    std::memcpy(ring_at[ring_now] + ring_used, vertices, bytes); gl.VertexArrayVertexBuffer(vao, 0, ring[ring_now], static_cast<GLintptr>(ring_used), sizeof(GlVertex));
+    std::memcpy(ring_at[ring_now] + ring_used, moved ? moved : vertices, bytes); gl.VertexArrayVertexBuffer(vao, 0, ring[ring_now], static_cast<GLintptr>(ring_used), sizeof(GlVertex));
     ring_used = (ring_used + bytes + 255u) & ~std::size_t{255u};
 
     gl.BindFramebuffer(GL_FRAMEBUFFER, target.fbo); gl.UseProgram(program); gl.BindVertexArray(vao);
-    gl.Viewport(0, 0, static_cast<int>(target.stride) * scale, static_cast<int>(target.rows) * scale);
-    gl.Enable(GL_SCISSOR_TEST); gl.Scissor((g.x0 + tx) * scale, (g.y0 + ty) * scale, std::max(0, g.x1 - g.x0 + 1) * scale, std::max(0, g.y1 - g.y0 + 1) * scale);
+    gl.Viewport(0, 0, px(static_cast<int>(target.stride)), static_cast<int>(target.rows) * scale);
+    int left = px(g.x0 + tx), right = px(g.x1 + 1 + tx);
+    if (moved && g.kind >= 2 && (g.x0 > 0 || g.x1 < 479)) { left = static_cast<int>(std::lround(hud(static_cast<float>(g.x0)) * static_cast<float>(across) / 8.0f)); right = static_cast<int>(std::lround(hud(static_cast<float>(g.x1 + 1)) * static_cast<float>(across) / 8.0f)); }
+    gl.Enable(GL_SCISSOR_TEST); gl.Scissor(left, (g.y0 + ty) * scale, std::max(0, right - left), std::max(0, g.y1 - g.y0 + 1) * scale);
     // Depth. The PSP writes depth even with the test off.
     const bool z_write = depth && (g.clear ? g.clear_depth : g.depth_write), z_test = depth && !g.clear && g.depth_test;
     static constexpr GLenum compares[8]{GL_NEVER, GL_ALWAYS, GL_EQUAL, GL_NOTEQUAL, GL_LESS, GL_LEQUAL, GL_GREATER, GL_GEQUAL};
@@ -429,7 +485,7 @@ void gl_draw(const GlState &g, const GlVertex *vertices, std::size_t count) {
 bool gl_present_surface(std::uint32_t address) {
     int x = 0, y = 0; Surface *s = (address & 0x0F000000u) == 0x04000000u ? find_surface(address, x, y) : nullptr;
     if (!s) return false;
-    show(s->fbo, x * scale, y * scale, 480 * scale, 272 * scale); return true;
+    show(s->fbo, px(x), y * scale, px(480), 272 * scale, wide * 480.0f / 272.0f); return true;
 }
 void gl_present_rgba(std::span<const std::byte> rgba, std::uint32_t w, std::uint32_t h) {
     if (upload == 0u || upload_w != w || upload_h != h) {
@@ -438,13 +494,13 @@ void gl_present_rgba(std::span<const std::byte> rgba, std::uint32_t w, std::uint
         gl.CreateFramebuffers(1, &upload_fbo); gl.NamedFramebufferTexture(upload_fbo, GL_COLOR_ATTACHMENT0, upload, 0);
     }
     gl.TextureSubImage2D(upload, 0, 0, 0, static_cast<int>(w), static_cast<int>(h), GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
-    show(upload_fbo, 0, 0, static_cast<int>(w), static_cast<int>(h));
+    show(upload_fbo, 0, 0, static_cast<int>(w), static_cast<int>(h), static_cast<float>(w) / static_cast<float>(h));
 }
 bool gl_read_native(std::uint32_t address, std::vector<std::uint8_t> &rgba) {
     int x = 0, y = 0; Surface *s = (address & 0x0F000000u) == 0x04000000u ? find_surface(address, x, y) : nullptr;
     if (!s) return false;
     gl.Disable(GL_SCISSOR_TEST); gl.ColorMask(1, 1, 1, 1);
-    gl.BlitNamedFramebuffer(s->fbo, small_fbo, x * scale, y * scale, (x + 480) * scale, (y + 272) * scale, 0, 0, 480, 272, GL_COLOR_BUFFER_BIT, scale == 1 ? GL_NEAREST : GL_LINEAR);
+    gl.BlitNamedFramebuffer(s->fbo, small_fbo, px(x), y * scale, px(x + 480), (y + 272) * scale, 0, 0, 480, 272, GL_COLOR_BUFFER_BIT, scale == 1 ? GL_NEAREST : GL_LINEAR);
     rgba.resize(480u * 272u * 4u); gl.BindFramebuffer(GL_READ_FRAMEBUFFER, small_fbo); gl.ReadPixels(0, 0, 480, 272, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
     return true;
 }
@@ -471,8 +527,8 @@ void gl_vblank(psprecomp::GuestMemory &memory, std::uint32_t address, std::uint6
     };
     char name[64];
     if (shots && compare <= 0 && vblank % static_cast<unsigned>(every) == 0u) {                          // full-size picture
-        const int w = 480 * scale, h = 272 * scale; std::vector<std::uint8_t> rgb(static_cast<std::size_t>(w) * h * 3u);
-        gl.PixelStorei(GL_PACK_ALIGNMENT, 1); gl.BindFramebuffer(GL_READ_FRAMEBUFFER, s->fbo); gl.ReadPixels(x * scale, y * scale, w, h, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
+        const int w = px(480), h = 272 * scale; std::vector<std::uint8_t> rgb(static_cast<std::size_t>(w) * h * 3u);
+        gl.PixelStorei(GL_PACK_ALIGNMENT, 1); gl.BindFramebuffer(GL_READ_FRAMEBUFFER, s->fbo); gl.ReadPixels(px(x), y * scale, w, h, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
         std::snprintf(name, sizeof name, "gl_%06llu.ppm", static_cast<unsigned long long>(vblank)); save(name, w, h, rgb);
     }
     if (compare > 0 && vblank % static_cast<unsigned>(compare) == 0u && gl_read_native(address, mine)) {

@@ -20,6 +20,13 @@ enum : std::uint32_t { Select = 1, Start = 8, Up = 0x10, Right = 0x20, Down = 0x
 std::uint32_t test_buttons() { return scripted_buttons ? scripted_buttons() : 0u; }
 std::uint8_t axis(float v) { return static_cast<std::uint8_t>(std::clamp(std::lround(128.0f + v * 127.0f), 0l, 255l)); }
 void full_screen(bool on) { SDL_SetWindowFullscreen(window, on ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0); }
+// A window (not full screen) takes the shape of the chosen aspect ratio, as large as fits on the screen.
+void window_shape(int aspect) {
+    constexpr double shapes[4]{0, 480.0 / 272.0, 43.0 / 18.0, 32.0 / 9.0}; if (aspect <= 0 || aspect > 3 || !gl_active() || (SDL_GetWindowFlags(window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED)) != 0u) return;
+    int w = 0, h = 0; SDL_GetWindowSize(window, &w, &h); w = static_cast<int>(std::lround(h * shapes[aspect]));
+    SDL_Rect room; if (SDL_GetDisplayUsableBounds(std::max(0, SDL_GetWindowDisplayIndex(window)), &room) == 0 && w > room.w) { w = room.w; h = static_cast<int>(std::lround(w / shapes[aspect])); }
+    SDL_SetWindowSize(window, w, h);
+}
 // The pointer belongs to the camera while the game turns it: not in menus, videos or when paused.
 void hold_mouse(bool wanted) {
     static bool held = false; wanted = wanted && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0u;
@@ -76,7 +83,8 @@ void poll() {
         const SettingsChange change = settings_input({(b & Up) != 0u || y < -0.5f, (b & Down) != 0u || y > 0.5f, (b & Left) != 0u || x < -0.5f, (b & Right) != 0u || x > 0.5f,
                                                       (b & Cross) != 0u, (b & (Circle | Start)) != 0u}, gl_active());
         if (change.full_screen) full_screen(settings().full_screen);
-        if (change.scale) gl_set_scale(settings().scale);
+        if (change.size) gl_set_size(settings().scale, settings().aspect);
+        if (change.aspect) window_shape(settings().aspect);
         input = {}; input.buttons = settings_guest_buttons(); return;
     }
     // The game turns its camera with "hold Circle + stick"; the right stick and IJKL do that chord.
@@ -93,10 +101,11 @@ void display_window_start() {
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "0");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) { std::cerr << "[window] " << SDL_GetError() << "\n"; closed = true; return; }
     const char *t = std::getenv("PSPRECOMP_WINDOW_SCALE"); const int scale = std::clamp(t ? std::atoi(t) : 3, 1, 8);
+    int w = 480 * scale, h = 272 * scale; if (const char *size = std::getenv("SCE_WINDOW")) std::sscanf(size, "%dx%d", &w, &h);   // tests
     if (gl_wanted()) { SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4); SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE); SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0); }
-    window = SDL_CreateWindow("Splinter Cell Essentials", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 480 * scale, 272 * scale, SDL_WINDOW_RESIZABLE | (gl_wanted() ? SDL_WINDOW_OPENGL : 0));
-    if (window && gl_wanted() && gl_start(window)) { if (settings().full_screen) full_screen(true); return; }
+    window = SDL_CreateWindow("Splinter Cell Essentials", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w, h, SDL_WINDOW_RESIZABLE | (gl_wanted() ? SDL_WINDOW_OPENGL : 0));
+    if (window && gl_wanted() && gl_start(window)) { if (std::getenv("SCE_WINDOW")) return; if (settings().full_screen) full_screen(true); else window_shape(settings().aspect); return; }
     if (gl_wanted()) {      // no OpenGL 4.5 here: a plain window and the CPU renderer
         std::cerr << "[window] OpenGL is not available, using the CPU renderer\n";
         if (window) SDL_DestroyWindow(window);
@@ -112,7 +121,9 @@ void display_window_set_aspect_lock(bool) noexcept {}
 bool present_settings() {
     if (!settings_visible()) return false;
     int w = 480, h = 272; if (gl_active()) SDL_GL_GetDrawableSize(window, &w, &h); else if (renderer) SDL_GetRendererOutputSize(renderer, &w, &h); else return false;
-    int dw = w, dh = w * 272 / 480; if (dh > h) { dh = h; dw = h * 480 / 272; }
+    const double shape = 480.0 / 272.0 * gl_wide(); int dw = w, dh = static_cast<int>(w / shape + 0.01); if (dh > h) { dh = h; dw = static_cast<int>(h * shape + 0.01); }
+    if (w - dw <= 2) dw = w;
+    if (h - dh <= 2) dh = h;
     const auto &picture = settings_picture(std::max(dw, 480), std::max(dh, 272), gl_active());
     display_window_present_rgba(std::as_bytes(std::span(picture)), static_cast<std::uint32_t>(std::max(dw, 480)), static_cast<std::uint32_t>(std::max(dh, 272))); return true;
 }

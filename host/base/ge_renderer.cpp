@@ -4034,6 +4034,7 @@ bool render_ge_patch(psprecomp::GuestMemory &memory, const std::array<std::uint3
                      const GeTransformState &transform, std::uint32_t vertex_address,
                      std::uint32_t index_address, std::uint32_t data, bool spline,
                      GeRenderStats &stats, std::string &error) {
+    gl_kind = 0;
     GeRenderStatsCollectionScope stats_scope(false);
     stats.next_vertex_address = vertex_address;
     stats.next_index_address = index_address;
@@ -4373,6 +4374,7 @@ bool render_ge_primitive(psprecomp::GuestMemory &memory,
         return false;
     }
 
+    gl_kind = layout.through ? 1 : gl_projection_kind(transform);
     // Rectangle primitives are a through-mode construct. Unknown primitive families
     // still advance the stream so malformed or future lists do not desynchronize it.
     if (primitive > 6u) {

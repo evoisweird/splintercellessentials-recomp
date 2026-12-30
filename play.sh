@@ -5,7 +5,7 @@
 # Mouse = camera (also IJKL or the right stick); speed and more under Settings in the main menu.
 # WASD move, Space=X, C=Circle, E=Square, R=Triangle, Q/F=L/R, arrows=D-pad, Enter=Start, Tab=Select, F11=full screen
 cd "$(dirname "$0")" || exit 1; mkdir -p logs
-# The graphics card draws, as sharp as the window is large. SCE_RENDERER=cpu ./play.sh uses the old PSP-resolution renderer.
+# The graphics card draws, as sharp as the window is large; wide windows (21:9, 32:9) show more at the sides. SCE_RENDERER=cpu ./play.sh uses the old PSP-resolution renderer.
 : "${SCE_RENDERER:=gl}"
 # CPU drawing threads: two thirds of the CPU threads (using all of them makes frames stall); the graphics card needs hardly any.
 t=$(( $(nproc) * 2 / 3 )); [ "$SCE_RENDERER" != gl ] || t=2; [ "$t" -ge 1 ] || t=1

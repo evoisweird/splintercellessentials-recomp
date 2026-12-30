@@ -56,8 +56,15 @@ unsigned gl_texture(const psprecomp::GuestMemory &memory, const TextureSetup &t)
     if (!decode_texture_rgba_into(memory, t, rgba)) return 0u;
     return gl_store_texture(key, contents, t.width, t.height, rgba.data());
 }
+int gl_kind;   // of the primitive being drawn, see GlState
+// The game's main view is widened for wide windows (main.cpp). A 3D view that still has the PSP's shape belongs to the HUD.
+int gl_projection_kind(const GeTransformState &t) noexcept {
+    if (t.projection[15] != 0.0f) return 2;
+    return gl_wide() > 1.0f && std::fabs(std::fabs(t.projection[0]) * 480.0f - std::fabs(t.projection[5]) * 272.0f) < 0.001f * std::fabs(t.projection[5]) * 272.0f ? 3 : 0;
+}
 bool gl_state(const psprecomp::GuestMemory &memory, const FragmentSetup &s, GlState &g) {
     if (!s.valid) return false;
+    g.kind = gl_kind;
     const auto pack = [](Color c) { return std::bit_cast<std::uint32_t>(c); };
     g.fb = s.framebuffer_base & 0x1FFFFFu; g.fb_stride = s.framebuffer_stride; g.fb_format = s.framebuffer_format;
     g.depth = s.depth_base & 0x1FFFFFu; g.depth_stride = s.depth_stride; g.write_mask = s.write_mask;

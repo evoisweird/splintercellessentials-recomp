@@ -25,12 +25,14 @@ struct GlState {
     bool linear{}, clamp_u{}, clamp_v{}, from_surface{};
     std::uint32_t tex_address{}, tex_width{}, tex_height{}, tex_format{}, clut_shift{}, clut_mask{}, clut_start{}, clut_wrap{};
     unsigned tex_id{}, clut_id{};
+    int kind{};                     // 0: the 3D scene, 1: placed in PSP pixels (clears, effects), 2: HUD and menus, 3: 3D inside those
 };
 // Window side (sdl_window.cpp)
 bool gl_wanted() noexcept;                      // SCE_RENDERER=gl
 bool gl_start(SDL_Window *window);              // false: use the CPU renderer
 void gl_stop() noexcept;
-void gl_set_scale(int scale);                   // 0: match the window. SCE_GL_SCALE wins
+void gl_set_size(int scale, int aspect);        // scale 0: match the window; aspect as in Settings. SCE_GL_SCALE wins
+float gl_wide() noexcept;                       // how much wider than the PSP's 480:272 the picture is, 1 or more
 bool gl_present_surface(std::uint32_t address); // false: nothing drawn there
 void gl_present_rgba(std::span<const std::byte> rgba, std::uint32_t w, std::uint32_t h);
 // Drawing side (gl_submit.inc)

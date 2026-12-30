@@ -28,7 +28,8 @@ After changing only `host/`, the same script compiles just what changed.
     SCE_RENDERER=cpu ./play.sh   # the old renderer, at PSP resolution
 
 The graphics card (OpenGL 4.5) draws at the smallest multiple of 480x272 that fills the window, up to 8x;
-`SCE_GL_SCALE=N` fixes the multiple. Without OpenGL 4.5 the game falls back to the CPU renderer.
+`SCE_GL_SCALE=N` fixes the multiple. In a window wider than 16:9 the game shows more of the scene at
+the sides, up to 32:9; Settings has the aspect ratio and resolution. Without OpenGL 4.5 the game falls back to the CPU renderer.
 Keys are listed at the top of `play.sh`. The log is `logs/play.txt`.
 
 **Your save is `host/SAVEDATA/`.** It is not in this repository, so back it up separately.
@@ -65,6 +66,9 @@ Keys are listed at the top of `play.sh`. The log is `logs/play.txt`.
   over it with the disc's own menu font and sends Circle to leave. The word CREDITS is changed as HUD.INT is read.
 - `SCE_MOUSE=FIRST-LAST:DX,DY;...` moves the mouse in test runs.
 - Clearing ignores the depth test. Getting that wrong left old goggles pictures behind as fog.
+- Wide windows: `perspective()` in `host/main.cpp` widens the projection of the cameras `UGameEngine::Draw` makes; what
+  the game leaves out as invisible follows from it. `fit_wide()` in `host/gl_renderer.cpp` puts HUD and menus in the
+  middle. Tests: `SCE_WINDOW=3440x1440` sets the window size, `SCE_GL_STEP_ALL=1` with `SCE_GL_STEP` lists every draw.
 - `scripts/glcompare.sh` draws the same frames with both renderers and compares them. `SCE_GL_STEP=VBLANK`
   names the first draws that differ.
 - CPU renderer: use two thirds of the CPU threads for drawing; using all of them makes frames stall.
@@ -72,5 +76,5 @@ Keys are listed at the top of `play.sh`. The log is `logs/play.txt`.
 ## Not done
 
 - Multiplayer: the game is told the wireless switch is off.
-- Textures, menus and videos keep the disc's own detail; the picture stays 16:9.
+- Textures, menus and videos keep the disc's own detail. In wide windows menus, HUD and videos stay 16:9 in the middle.
 - Later missions were only test-run for about 10 seconds each; the ending was tested by faking the hand-over.

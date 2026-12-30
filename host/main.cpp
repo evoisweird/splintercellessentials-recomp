@@ -11,6 +11,8 @@
 #include "base/audio_output.hpp"
 #include "movies.hpp"
 #include "settings.hpp"
+#include "gl_renderer.hpp"
+#include <cmath>
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
@@ -23,7 +25,7 @@
 #include <vector>
 namespace psprecomp { void register_generated_functions(Runtime &); }
 // The translated code of the game's camera; each unit covers 16 KB of the program from 0x08804000.
-namespace psprecomp { void recomp_unit_0050(Runtime &, AllegrexContext &); void recomp_unit_0051(Runtime &, AllegrexContext &); }
+namespace psprecomp { void recomp_unit_0050(Runtime &, AllegrexContext &); void recomp_unit_0051(Runtime &, AllegrexContext &); void recomp_unit_0182(Runtime &, AllegrexContext &); void recomp_unit_0185(Runtime &, AllegrexContext &); }
 namespace vcs { void sce_install(psprecomp::Runtime &); extern bool (*sce_swap_is_free)(psprecomp::Runtime &); }
 namespace vcs { std::string sce_format_public(psprecomp::Runtime &, psprecomp::AllegrexContext &, unsigned); }
 namespace {
@@ -163,17 +165,35 @@ constexpr bool kThisIsMenu = true;
 constexpr const char *kProgram = "SPLINTERCELL_M.PRX";
 constexpr std::uint32_t kTurnForSam = 0x088CD534u, kTurnForOther = 0x088CF46Cu;   // EPlayerCam::UpdateRotationForSam/Other
 constexpr auto kTurnForOtherCode = &psprecomp::recomp_unit_0050;
+constexpr std::uint32_t kPerspective = 0x08AE857Cu, kMainViews[2]{0x089AF580u, 0x089AF84Cu};     // FPerspectiveMatrix; where UGameEngine::Draw makes its cameras
+constexpr auto kPerspectiveCode = &psprecomp::recomp_unit_0185;
 constexpr std::uint32_t kLogf = 0x08864E94u, kLogfType = 0x08864F2Cu, kRecovery = 0x08B1A7C0u;
 #else
 constexpr bool kThisIsMenu = false;
 constexpr const char *kProgram = "SPLINTERCELL.PRX";
 constexpr std::uint32_t kTurnForSam = 0x088CDF28u, kTurnForOther = 0x088D0030u;
 constexpr auto kTurnForOtherCode = &psprecomp::recomp_unit_0051;
+constexpr std::uint32_t kPerspective = 0x08ADDB18u, kMainViews[2]{0x089ADB68u, 0x089ADE34u};
+constexpr auto kPerspectiveCode = &psprecomp::recomp_unit_0182;
 constexpr std::uint32_t kLogf = 0x08865A9Cu, kLogfType = 0x08865B34u, kRecovery = 0x08B0F388u;
 #endif
 // Mouse camera: turn the view, then let the game's own function go on from there.
 void turn_for_sam(Runtime &rt, AllegrexContext &ctx) { vcs::mouse_turn_camera(rt.memory(), ctx.gpr[4], true); psprecomp::recomp_unit_0050(rt, ctx); }
 void turn_for_other(Runtime &rt, AllegrexContext &ctx) { vcs::mouse_turn_camera(rt.memory(), ctx.gpr[4], false); kTurnForOtherCode(rt, ctx); }
+// Wide windows: FPerspectiveMatrix(half angle, width, height, near, far) for the main view takes in more at the
+// sides. What the game leaves out as invisible follows from this matrix. Its other cameras (placing HUD markers
+// over things in the level) keep the PSP's shape, as the HUD does.
+void perspective(Runtime &rt, AllegrexContext &ctx) {
+    auto &m = rt.memory(); const float wide = vcs::gl_wide(); const std::uint32_t sp = ctx.gpr[29];
+    // UpdateMatrices has a frame of 2880 bytes; FCameraSceneNode's constructor above it keeps its caller at +332.
+    const std::uint32_t caller = wide > 1.0f && m.contains(sp + 3212u, 4u) ? m.load32(sp + 3212u) : 0u;
+    if (caller != kMainViews[0] && caller != kMainViews[1]) { kPerspectiveCode(rt, ctx); return; }
+    const auto arg = [&](int i) { return ctx.fpr[12 + i]; };
+    const float t = std::tan(arg(0)), depth = arg(4) / (arg(4) - arg(3));
+    const float out[16]{1.0f / (t * wide), 0, 0, 0, 0, arg(1) / t / arg(2), 0, 0, 0, 0, depth, 1, 0, 0, -arg(3) * depth, 0};
+    for (std::uint32_t i = 0; i < 16u; ++i) m.store32(ctx.gpr[4] + i * 4u, std::bit_cast<std::uint32_t>(out[i]));
+    ctx.set_gpr(2, ctx.gpr[4]); ctx.pc = ctx.gpr[31];
+}
 // PSPVolatileRecoveryManager rereads the level's display lists 1 KB per buffer swap after a dialog
 // or load; on a PSP those swaps don't wait for the screen.
 bool reloading(Runtime &rt) {
@@ -285,6 +305,7 @@ int main(int argc, char **argv) {
         runtime.register_function(0x08804000u, &guest_print<4u, false>, "printf");
         runtime.register_function(kLogf, &guest_print<5u, true>, "FOutputDevice::Logf");
         runtime.register_function(kLogfType, &guest_print<6u, true>, "FOutputDevice::Logf(type)");
+        runtime.register_function(kPerspective, &perspective, "wide view");
         const bool main_menu = kThisIsMenu && (line.rfind("S_0_0", 0) == 0 || line.rfind("s_0_0", 0) == 0);   // the menu program also runs the bonus missions
         if (main_menu) vcs::settings_enable(root / "PSP_GAME/USRDIR/SYSTEM/BIOST___.TTF");
         else { runtime.register_function(kTurnForSam, &turn_for_sam, "mouse camera"); runtime.register_function(kTurnForOther, &turn_for_other, "mouse camera"); }

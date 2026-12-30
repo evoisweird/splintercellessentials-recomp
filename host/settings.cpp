@@ -23,6 +23,7 @@ void read(Settings &s) {
         else if (key == "InvertMouse") s.invert = v != 0;
         else if (key == "FullScreen") s.full_screen = v != 0;
         else if (key == "Resolution") s.scale = std::clamp(v, 0, 8);
+        else if (key == "AspectRatio") s.aspect = std::clamp(v, 0, 3);
         else if (key == "Volume") s.volume = std::clamp(v, 0, 100);
     }
 }
@@ -91,12 +92,12 @@ struct Font {
 };
 struct Color { int r, g, b; };
 struct Canvas {
-    int w = 0, h = 0; float s = 1; std::vector<std::uint8_t> px;
+    int w = 0, h = 0; float s = 1, ox = 0; std::vector<std::uint8_t> px;   // ox: pixels left of PSP column 0
     void blend(int x, int y, Color c, float a) { if (x < 0 || y < 0 || x >= w || y >= h || a <= 0) return; auto *p = &px[(static_cast<std::size_t>(y) * w + x) * 4u]; a = std::min(a, 1.0f);
         const int v[3]{c.r, c.g, c.b}; for (int i = 0; i < 3; ++i) p[i] = static_cast<std::uint8_t>(std::lround(p[i] + (v[i] - p[i]) * a)); }
     // Positions are PSP pixels (480x272) everywhere below.
     void box(float x, float y, float bw, float bh, Color c, float a = 1) {
-        const float x0 = x * s, y0 = y * s, x1 = (x + bw) * s, y1 = (y + bh) * s;
+        const float x0 = x * s + ox, y0 = y * s, x1 = (x + bw) * s + ox, y1 = (y + bh) * s;
         for (int j = static_cast<int>(y0); j < y1; ++j) for (int i = static_cast<int>(x0); i < x1; ++i)
             blend(i, j, c, a * (std::min<float>(x1, i + 1) - std::max<float>(x0, i)) * (std::min<float>(y1, j + 1) - std::max<float>(y0, j)));
     }
@@ -106,13 +107,13 @@ struct Canvas {
     void fill(const std::vector<Line> &lines, Color c, float a = 1) {
         if (lines.empty()) return;
         float lo = 1e9f, hi = -1e9f, left = 1e9f, right = -1e9f; for (const auto &l : lines) { lo = std::min({lo, l[1], l[3]}); hi = std::max({hi, l[1], l[3]}); left = std::min({left, l[0], l[2]}); right = std::max({right, l[0], l[2]}); }
-        const int x0 = std::max(0, static_cast<int>(left * s)), x1 = std::min(w, static_cast<int>(right * s) + 2); if (x1 <= x0) return;
+        const int x0 = std::max(0, static_cast<int>(left * s + ox)), x1 = std::min(w, static_cast<int>(right * s + ox) + 2); if (x1 <= x0) return;
         std::vector<float> cover(static_cast<std::size_t>(x1 - x0)); std::vector<std::pair<float, int>> hits; constexpr int kSub = 5;
         for (int y = std::max(0, static_cast<int>(lo * s)); y < h && y <= hi * s; ++y) {
             std::fill(cover.begin(), cover.end(), 0.0f);
             for (int k = 0; k < kSub; ++k) {
                 const float at = (static_cast<float>(y) + (static_cast<float>(k) + 0.5f) / kSub) / s; hits.clear();
-                for (const auto &l : lines) if ((l[1] <= at) != (l[3] <= at)) hits.emplace_back((l[0] + (l[2] - l[0]) * (at - l[1]) / (l[3] - l[1])) * s, l[3] > l[1] ? 1 : -1);
+                for (const auto &l : lines) if ((l[1] <= at) != (l[3] <= at)) hits.emplace_back((l[0] + (l[2] - l[0]) * (at - l[1]) / (l[3] - l[1])) * s + ox, l[3] > l[1] ? 1 : -1);
                 std::sort(hits.begin(), hits.end()); int wind = 0;
                 for (std::size_t i = 0; i + 1 < hits.size(); ++i) { wind += hits[i].second; if (wind == 0) continue;
                     const float f = std::max(hits[i].first, static_cast<float>(x0)), t = std::min(hits[i + 1].first, static_cast<float>(x1));
@@ -151,7 +152,7 @@ constexpr std::uint32_t kGuiController = 0xA577636Du, kCreditsPage = 0xA0BE4289u
 Settings &settings() { static Settings s; static const bool once = (read(s), true); (void)once; return s; }
 void save_settings() {
     const Settings &s = settings(); std::ofstream o(kFile, std::ios::trunc);
-    o << "[Settings]\nMouseSensitivity=" << s.mouse << "\nInvertMouse=" << s.invert << "\nFullScreen=" << s.full_screen << "\nResolution=" << s.scale << "\nVolume=" << s.volume << "\n";
+    o << "[Settings]\nMouseSensitivity=" << s.mouse << "\nInvertMouse=" << s.invert << "\nFullScreen=" << s.full_screen << "\nResolution=" << s.scale << "\nAspectRatio=" << s.aspect << "\nVolume=" << s.volume << "\n";
     if (!o) std::cerr << "[settings] cannot write " << kFile << "\n";
 }
 void apply_volume(void *samples, std::size_t bytes) {
@@ -180,27 +181,28 @@ SettingsChange settings_input(const SettingsKeys &k, bool can_scale) {
     SettingsChange change{}; Settings &s = settings(); const bool any = k.up || k.down || k.left || k.right || k.select || k.back;
     if (state == Leaving && leaving < -8 && !any) state = Closed;
     held = k.left || k.right ? held + 1 : 0;
-    const bool repeat = held > 8 && held % 2 == 0 && (row == 0 || row == 4);
+    const bool repeat = held > 8 && held % 2 == 0 && (row == 0 || row == 5);
     const auto hit = [&](bool SettingsKeys::*b) { return k.*b && !(last.*b); };
     if (state == Open) {
         const int step = (hit(&SettingsKeys::right) || (repeat && k.right)) - (hit(&SettingsKeys::left) || (repeat && k.left)); const bool select = hit(&SettingsKeys::select);
-        for (const int d : {hit(&SettingsKeys::down) ? 1 : 0, hit(&SettingsKeys::up) ? 5 : 0}) if (d) { row = (row + d) % 6; if (row == 3 && !can_scale) row = (row + d) % 6; dirty = true; }
+        for (const int d : {hit(&SettingsKeys::down) ? 1 : 0, hit(&SettingsKeys::up) ? 6 : 0}) if (d) { row = (row + d) % 7; while ((row == 3 || row == 4) && !can_scale) row = (row + d) % 7; dirty = true; }
         if (step || select) {
             dirty = true;
             if (row == 0) s.mouse = std::clamp(s.mouse + step, 1, 20);
             else if (row == 1) s.invert = !s.invert;
             else if (row == 2) { s.full_screen = !s.full_screen; change.full_screen = true; }
-            else if (row == 3) { s.scale = (s.scale + (step ? step : 1) + 9) % 9; change.scale = true; }
-            else if (row == 4) s.volume = std::clamp(s.volume + step * 5, 0, 100);
+            else if (row == 3) { s.aspect = (s.aspect + (step ? step : 1) + 4) % 4; change.size = change.aspect = true; }
+            else if (row == 4) { s.scale = (s.scale + (step ? step : 1) + 9) % 9; change.size = true; }
+            else if (row == 5) s.volume = std::clamp(s.volume + step * 5, 0, 100);
         }
-        if (hit(&SettingsKeys::back) || (row == 5 && select)) { state = Leaving; leaving = 0; save_settings(); }
+        if (hit(&SettingsKeys::back) || (row == 6 && select)) { state = Leaving; leaving = 0; save_settings(); }
     }
     last = k; return change;
 }
 const std::vector<std::uint8_t> &settings_picture(int w, int h, bool can_scale) {
     static Canvas c; const Settings &s = settings();
     if (!dirty && c.w == w && c.h == h) return c.px;
-    dirty = false; c.w = w; c.h = h; c.s = static_cast<float>(h) / 272.0f; c.px.assign(static_cast<std::size_t>(w) * h * 4u, 255u);
+    dirty = false; c.w = w; c.h = h; c.s = static_cast<float>(h) / 272.0f; c.ox = (static_cast<float>(w) - 480.0f * c.s) / 2; c.px.assign(static_cast<std::size_t>(w) * h * 4u, 255u);
     constexpr Color bright{206, 232, 200}, dim{52, 82, 62}, line{112, 160, 118}, edge{44, 84, 58};
     for (int y = 0; y < h; ++y) {   // the menu's bars and striped background
         const float at = static_cast<float>(y) / c.s; Color b{8, 20, 13};
@@ -209,25 +211,29 @@ const std::vector<std::uint8_t> &settings_picture(int w, int h, bool can_scale) 
         else if (static_cast<int>(at) % 3 == 0) b = {11, 27, 17};
         for (int x = 0; x < w; ++x) { auto *p = &c.px[(static_cast<std::size_t>(y) * w + x) * 4u]; p[0] = static_cast<std::uint8_t>(b.r); p[1] = static_cast<std::uint8_t>(b.g); p[2] = static_cast<std::uint8_t>(b.b); }
     }
-    c.fill({{0, 0, 172, 0}, {172, 0, 140, 45}, {140, 45, 0, 45}, {0, 45, 0, 0}}, {9, 16, 12});
-    c.box(0, 49, 12, 183, {0, 0, 0}); c.box(470, 49, 10, 183, {0, 0, 0});
+    const float side = c.ox / c.s;      // what a wide window has left and right of the PSP's 480 columns
+    c.fill({{-side, 0, 172, 0}, {172, 0, 140, 45}, {140, 45, -side, 45}, {-side, 45, -side, 0}}, {9, 16, 12});
+    c.box(-side, 49, 12 + side, 183, {0, 0, 0}); c.box(470, 49, 10 + side, 183, {0, 0, 0});
     c.text(font, "SETTINGS", 11, 32, 15, {196, 206, 196}); c.box(11, 37, c.text(font, "SETTINGS", 11, 32, 15, bright, 1, true) - 11, 1.4f, line);
     c.box(40, 62, 400, 152, {0, 0, 0}, 0.86f); c.frame(40, 62, 400, 152, edge); c.box(40, 62, 400, 1, line);
     const auto on = [](bool b) { return std::string(b ? "ON" : "OFF"); };
-    const std::string values[6]{std::to_string(s.mouse), on(s.invert), on(s.full_screen), !can_scale ? "480 X 272" : s.scale ? std::to_string(480 * s.scale) + " X " + std::to_string(272 * s.scale) : "MATCH WINDOW", std::to_string(static_cast<int>(s.volume)), ""};
-    const char *names[6]{"MOUSE SPEED", "INVERT MOUSE", "FULL SCREEN", "RESOLUTION", "VOLUME", "BACK"};
-    for (int i = 0; i < 6; ++i) {
-        const float y = 86 + static_cast<float>(i) * 22; const bool here = i == row; const Color ink = here ? bright : dim;
-        if (here) { c.box(52, y - 14, 376, 20, {20, 44, 28}); c.frame(52, y - 14, 376, 20, line, 0.7f); }
+    const auto size = [&] { const float wide = static_cast<float>(w) / static_cast<float>(h) * 272.0f / 480.0f;     // as set_size() in gl_renderer.cpp
+        return std::to_string(60 * static_cast<int>(std::lround(static_cast<float>(s.scale) * 8.0f * wide))) + " X " + std::to_string(272 * s.scale); };
+    static constexpr const char *shapes[4]{"MATCH WINDOW", "16:9", "21:9", "32:9"};
+    const std::string values[7]{std::to_string(s.mouse), on(s.invert), on(s.full_screen), can_scale ? shapes[s.aspect] : "16:9", !can_scale ? "480 X 272" : s.scale ? size() : "MATCH WINDOW", std::to_string(static_cast<int>(s.volume)), ""};
+    const char *names[7]{"MOUSE SPEED", "INVERT MOUSE", "FULL SCREEN", "ASPECT RATIO", "RESOLUTION", "VOLUME", "BACK"};
+    for (int i = 0; i < 7; ++i) {
+        const float y = 81.5f + static_cast<float>(i) * 20; const bool here = i == row; const Color ink = here ? bright : dim;
+        if (here) { c.box(52, y - 13, 376, 18, {20, 44, 28}); c.frame(52, y - 13, 376, 18, line, 0.7f); }
         c.text(font, names[i], 62, y, 10.5f, ink);
-        if (i == 5) continue;
+        if (i == 6) continue;
         const float width = c.text(font, values[i], 0, y, 10.5f, ink, 1, true);
-        if (i == 0 || i == 4) {
+        if (i == 0 || i == 5) {
             const float part = i == 0 ? static_cast<float>(s.mouse) / 20 : static_cast<float>(s.volume) / 100;
             c.frame(262, y - 8, 110, 8, ink, 0.8f); c.box(264, y - 6, 106 * part, 4, ink); c.text(font, values[i], 418 - width, y, 10.5f, ink);
         } else {
             c.text(font, values[i], 340 - width / 2, y, 10.5f, ink);
-            if (here && (i != 3 || can_scale)) for (const float d : {-1.0f, 1.0f}) { const float x = 340 + d * 78; c.fill({{x + d * 5, y - 4, x, y - 8}, {x, y - 8, x, y}, {x, y, x + d * 5, y - 4}}, bright); }
+            if (here && ((i != 3 && i != 4) || can_scale)) for (const float d : {-1.0f, 1.0f}) { const float x = 340 + d * 78; c.fill({{x + d * 5, y - 4, x, y - 8}, {x, y - 8, x, y}, {x, y, x + d * 5, y - 4}}, bright); }
         }
     }
     const auto button = [&](float x, bool cross, const char *label) {

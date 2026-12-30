@@ -1,6 +1,6 @@
 diff -ruN a/host/base/audio_output.cpp b/host/base/audio_output.cpp
---- a/host/base/audio_output.cpp	2026-12-29 19:19:59.257151519 -0600
-+++ b/host/base/audio_output.cpp	2026-12-29 19:19:59.259093548 -0600
+--- a/host/base/audio_output.cpp	2026-12-29 19:53:52.018362316 -0600
++++ b/host/base/audio_output.cpp	2026-12-29 19:53:52.020499450 -0600
 @@ -53,6 +53,10 @@
  constexpr std::size_t kRingFrames = kSampleRate * 2u;
  constexpr std::size_t kGuestChannels = 9u;
@@ -45,8 +45,8 @@ diff -ruN a/host/base/audio_output.cpp b/host/base/audio_output.cpp
               << " submit_avg_us=" << average_submit_us
               << " submit_max_us=" << state.submit_cpu_max_ns / 1000u << "\n";
 diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
---- a/host/base/ge_renderer.cpp	2026-12-29 19:19:59.257525450 -0600
-+++ b/host/base/ge_renderer.cpp	2026-12-29 19:19:59.260067974 -0600
+--- a/host/base/ge_renderer.cpp	2026-12-29 19:53:52.018877241 -0600
++++ b/host/base/ge_renderer.cpp	2026-12-29 19:53:52.021367636 -0600
 @@ -1,5 +1,6 @@
  #include "ge_renderer.hpp"
  #include "ge_gpu_backend.hpp"
@@ -208,7 +208,7 @@ diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
      }
  }
  
-@@ -4000,6 +4028,109 @@
+@@ -4000,6 +4028,110 @@
      return true;
  }
  
@@ -218,6 +218,7 @@ diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
 +                     const GeTransformState &transform, std::uint32_t vertex_address,
 +                     std::uint32_t index_address, std::uint32_t data, bool spline,
 +                     GeRenderStats &stats, std::string &error) {
++    gl_kind = 0;
 +    GeRenderStatsCollectionScope stats_scope(false);
 +    stats.next_vertex_address = vertex_address;
 +    stats.next_index_address = index_address;
@@ -318,8 +319,11 @@ diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
  bool render_ge_primitive(psprecomp::GuestMemory &memory,
                           const std::array<std::uint32_t, 256> &commands,
                           const GeTransformState &transform,
-@@ -4244,7 +4375,7 @@
+@@ -4242,9 +4374,10 @@
+         return false;
+     }
  
++    gl_kind = layout.through ? 1 : gl_projection_kind(transform);
      // Rectangle primitives are a through-mode construct. Unknown primitive families
      // still advance the stream so malformed or future lists do not desynchronize it.
 -    if (primitive > 6u || (!layout.through && primitive == 6u)) {
@@ -327,7 +331,7 @@ diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
          if (collect_diagnostic_stats) ++stats.unsupported_primitives;
          advance_stream();
          error.clear();
-@@ -4811,6 +4942,22 @@
+@@ -4811,6 +4944,22 @@
          }
      }
  
@@ -351,8 +355,8 @@ diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
      //
      // Ported from ThirteenAG's WidescreenFixesPack, plugin
 diff -ruN a/host/base/ge_renderer.hpp b/host/base/ge_renderer.hpp
---- a/host/base/ge_renderer.hpp	2026-12-29 19:19:59.257610590 -0600
-+++ b/host/base/ge_renderer.hpp	2026-12-29 19:19:59.260230408 -0600
+--- a/host/base/ge_renderer.hpp	2026-12-29 19:53:52.018988159 -0600
++++ b/host/base/ge_renderer.hpp	2026-12-29 19:53:52.021477422 -0600
 @@ -91,6 +91,11 @@
  // persistent matrix state. Returns false only when the guest stream is malformed.
  // Vertex formats not implemented by this checkpoint are skipped while still
@@ -366,8 +370,8 @@ diff -ruN a/host/base/ge_renderer.hpp b/host/base/ge_renderer.hpp
                           const std::array<std::uint32_t, 256> &commands,
                           const GeTransformState &transform,
 diff -ruN a/host/base/vcs_media_decoder.cpp b/host/base/vcs_media_decoder.cpp
---- a/host/base/vcs_media_decoder.cpp	2026-12-29 19:19:59.257858664 -0600
-+++ b/host/base/vcs_media_decoder.cpp	2026-12-29 19:19:59.260614468 -0600
+--- a/host/base/vcs_media_decoder.cpp	2026-12-29 19:53:52.019231254 -0600
++++ b/host/base/vcs_media_decoder.cpp	2026-12-29 19:53:52.021860449 -0600
 @@ -208,7 +208,7 @@
  namespace {
  
@@ -399,8 +403,8 @@ diff -ruN a/host/base/vcs_media_decoder.cpp b/host/base/vcs_media_decoder.cpp
      state.diag = diag;
      if (diag) std::fprintf(stderr, "[pmf-audio] elementary=%zu bytes\n", state.stream.size());
 diff -ruN a/host/base/vcs_media_decoder.hpp b/host/base/vcs_media_decoder.hpp
---- a/host/base/vcs_media_decoder.hpp	2026-12-29 19:19:59.257875746 -0600
-+++ b/host/base/vcs_media_decoder.hpp	2026-12-29 19:19:59.260640286 -0600
+--- a/host/base/vcs_media_decoder.hpp	2026-12-29 19:53:52.019251803 -0600
++++ b/host/base/vcs_media_decoder.hpp	2026-12-29 19:53:52.021888151 -0600
 @@ -66,7 +66,8 @@
      PmfAudioDecoder(PmfAudioDecoder &&) noexcept;
      PmfAudioDecoder &operator=(PmfAudioDecoder &&) noexcept;
@@ -412,8 +416,8 @@ diff -ruN a/host/base/vcs_media_decoder.hpp b/host/base/vcs_media_decoder.hpp
      [[nodiscard]] bool is_open() const noexcept;
      void close() noexcept;
 diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
---- a/host/base/vcs_profile.cpp	2026-12-29 19:19:59.257916843 -0600
-+++ b/host/base/vcs_profile.cpp	2026-12-29 19:19:59.261668373 -0600
+--- a/host/base/vcs_profile.cpp	2026-12-29 19:53:52.019298500 -0600
++++ b/host/base/vcs_profile.cpp	2026-12-29 19:53:52.022062708 -0600
 @@ -3,12 +3,14 @@
  #include "audio_output.hpp"
  #include "display_window.hpp"
