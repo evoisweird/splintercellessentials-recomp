@@ -19,7 +19,7 @@ namespace vcs {
 namespace {
 const char *const kFile = "host/settings.ini";
 constexpr int kRates[5]{30, 60, 120, 144, 0};
-enum Row { MouseSpeed, InvertMouse, FullScreen, AspectRatio, Resolution, FrameRate, FpsCounter, FpsSize, FpsColour, Volume, Friend, Back, Rows };
+enum Row { MouseSpeed, InvertMouse, TrackpadSpeed, Gyro, GyroSpeed, FullScreen, AspectRatio, Resolution, FrameRate, FpsCounter, FpsSize, FpsColour, Volume, Friend, Back, Rows };
 // True once per 50 ms at most: the menu's own pace, for what counts pictures.
 struct Beat { std::chrono::steady_clock::time_point last{}; bool operator()() { const auto now = std::chrono::steady_clock::now(); if (now - last < std::chrono::milliseconds(45)) return false; last = now; return true; } };
 std::string address_only(const std::string &text) {
@@ -32,6 +32,9 @@ void read(Settings &s) {
         const auto at = line.find('='); if (at == std::string::npos) continue;
         const std::string key = line.substr(0, at); const int v = std::atoi(line.c_str() + at + 1);
         if (key == "MouseSensitivity") s.mouse = std::clamp(v, 1, 20);
+        else if (key == "TrackpadSpeed") s.trackpad = std::clamp(v, 1, 20);
+        else if (key == "Gyro") s.gyro = std::clamp(v, 0, 2);
+        else if (key == "GyroSpeed") s.gyro_speed = std::clamp(v, 1, 20);
         else if (key == "InvertMouse") s.invert = v != 0;
         else if (key == "FullScreen") s.full_screen = v != 0;
         else if (key == "Resolution") s.scale = std::clamp(v, 0, 8);
@@ -169,7 +172,7 @@ constexpr std::uint32_t kGuiController = 0xA577636Du, kCreditsPage = 0xA0BE4289u
 Settings &settings() { static Settings s; static const bool once = (read(s), true); (void)once; return s; }
 void save_settings() {
     const Settings &s = settings(); std::ofstream o(kFile, std::ios::trunc);
-    o << "[Settings]\nMouseSensitivity=" << s.mouse << "\nInvertMouse=" << s.invert << "\nFullScreen=" << s.full_screen << "\nResolution=" << s.scale << "\nAspectRatio=" << s.aspect << "\nFrameRate=" << s.frame_rate << "\nFpsCounter=" << s.fps << "\nFpsSize=" << s.fps_size << "\nFpsColour=" << s.fps_colour << "\nVolume=" << s.volume << "\nFriendAddress=" << s.friend_address << "\n";
+    o << "[Settings]\nMouseSensitivity=" << s.mouse << "\nInvertMouse=" << s.invert << "\nTrackpadSpeed=" << s.trackpad << "\nGyro=" << s.gyro << "\nGyroSpeed=" << s.gyro_speed << "\nFullScreen=" << s.full_screen << "\nResolution=" << s.scale << "\nAspectRatio=" << s.aspect << "\nFrameRate=" << s.frame_rate << "\nFpsCounter=" << s.fps << "\nFpsSize=" << s.fps_size << "\nFpsColour=" << s.fps_colour << "\nVolume=" << s.volume << "\nFriendAddress=" << s.friend_address << "\n";
     if (!o) std::cerr << "[settings] cannot write " << kFile << "\n";
 }
 void apply_volume(void *samples, std::size_t bytes) {
@@ -210,7 +213,7 @@ SettingsChange settings_input(const SettingsKeys &k, bool can_scale) {
     if (typing) { if (hit_any(k)) settings_type(k.back ? TypingKey::Cancel : TypingKey::Done); else last = k; return change; }   // a gamepad
     static Beat beat; const bool counted = beat();
     held = k.left || k.right ? held + counted : 0;
-    const bool repeat = counted && held > 8 && held % 2 == 0 && (row == MouseSpeed || row == Volume);
+    const bool repeat = counted && held > 8 && held % 2 == 0 && (row == MouseSpeed || row == TrackpadSpeed || row == GyroSpeed || row == Volume);
     const auto hit = [&](bool SettingsKeys::*b) { return k.*b && !(last.*b); };
     if (state == Open) {
         const int step = (hit(&SettingsKeys::right) || (repeat && k.right)) - (hit(&SettingsKeys::left) || (repeat && k.left)); const bool select = hit(&SettingsKeys::select);
@@ -219,6 +222,9 @@ SettingsChange settings_input(const SettingsKeys &k, bool can_scale) {
             dirty = true; const int turn = step ? step : 1;
             if (row == MouseSpeed) s.mouse = std::clamp(s.mouse + step, 1, 20);
             else if (row == InvertMouse) s.invert = !s.invert;
+            else if (row == TrackpadSpeed) s.trackpad = std::clamp(s.trackpad + step, 1, 20);
+            else if (row == Gyro) s.gyro = (s.gyro + turn + 3) % 3;
+            else if (row == GyroSpeed) s.gyro_speed = std::clamp(s.gyro_speed + step, 1, 20);
             else if (row == FullScreen) { s.full_screen = !s.full_screen; change.full_screen = true; }
             else if (row == AspectRatio) { s.aspect = (s.aspect + turn + 4) % 4; change.size = change.aspect = true; }
             else if (row == Resolution) { s.scale = (s.scale + turn + 9) % 9; change.size = true; }
@@ -271,24 +277,24 @@ const std::vector<std::uint8_t> &settings_picture(int w, int h, bool can_scale) 
     const auto size = [&] { const float wide = static_cast<float>(w) / static_cast<float>(h) * 272.0f / 480.0f;     // as set_size() in gl_renderer.cpp
         return std::to_string(60 * static_cast<int>(std::lround(static_cast<float>(s.scale) * 8.0f * wide))) + " X " + std::to_string(272 * s.scale); };
     static constexpr const char *shapes[4]{"MATCH WINDOW", "16:9", "21:9", "32:9"};
-    static constexpr const char *sizes[3]{"SMALL", "MEDIUM", "LARGE"}, *colours[4]{"RED", "BLUE", "YELLOW", "GREEN"};
-    const std::string values[Rows]{std::to_string(s.mouse), on(s.invert), on(s.full_screen), can_scale ? shapes[s.aspect] : "16:9", !can_scale ? "480 X 272" : s.scale ? size() : "MATCH WINDOW",
+    static constexpr const char *sizes[3]{"SMALL", "MEDIUM", "LARGE"}, *colours[4]{"RED", "BLUE", "YELLOW", "GREEN"}, *gyros[3]{"OFF", "ON TOUCH", "ALWAYS"};
+    const std::string values[Rows]{std::to_string(s.mouse), on(s.invert), std::to_string(s.trackpad), gyros[s.gyro], std::to_string(s.gyro_speed), on(s.full_screen), can_scale ? shapes[s.aspect] : "16:9", !can_scale ? "480 X 272" : s.scale ? size() : "MATCH WINDOW",
         s.frame_rate ? std::to_string(s.frame_rate) : "UNLIMITED", on(s.fps != 0), sizes[s.fps_size], colours[s.fps_colour], std::to_string(static_cast<int>(s.volume)), typing ? upper(typed) + "_" : s.friend_address.empty() ? "NONE" : upper(s.friend_address), ""};
-    const char *names[Rows]{"MOUSE SPEED", "INVERT MOUSE", "FULL SCREEN", "ASPECT RATIO", "RESOLUTION", "FRAME RATE", "FPS COUNTER", "FPS SIZE", "FPS COLOUR", "VOLUME", "FRIEND'S ADDRESS", "BACK"};
-    constexpr float step = 14.3f;
+    const char *names[Rows]{"MOUSE SPEED", "INVERT MOUSE", "TRACKPAD SPEED", "GYRO", "GYRO SPEED", "FULL SCREEN", "ASPECT RATIO", "RESOLUTION", "FRAME RATE", "FPS COUNTER", "FPS SIZE", "FPS COLOUR", "VOLUME", "FRIEND'S ADDRESS", "BACK"};
+    constexpr float step = 11.5f, letters = 9.2f;
     for (int i = 0; i < Rows; ++i) {
-        const float y = 65.5f + static_cast<float>(i) * step; const bool here = i == row; const Color ink = here ? bright : dim;
-        if (here) { c.box(52, y - 11, 376, step, {20, 44, 28}); c.frame(52, y - 11, 376, step, line, 0.7f); }
-        c.text(font, names[i], 62, y, 10.5f, ink);
+        const float y = 63.6f + static_cast<float>(i) * step; const bool here = i == row; const Color ink = here ? bright : dim;
+        if (here) { c.box(52, y - 9, 376, step, {20, 44, 28}); c.frame(52, y - 9, 376, step, line, 0.7f); }
+        c.text(font, names[i], 62, y, letters, ink);
         if (i == Back) continue;
-        const float width = c.text(font, values[i], 0, y, 10.5f, ink, 1, true);
-        if (i == Friend) { const float fit = std::min(1.0f, 220 / width); c.text(font, values[i], 418 - width * fit, y, 10.5f * fit, ink); }
-        else if (i == MouseSpeed || i == Volume) {
-            const float part = i == MouseSpeed ? static_cast<float>(s.mouse) / 20 : static_cast<float>(s.volume) / 100;
-            c.frame(262, y - 8, 110, 8, ink, 0.8f); c.box(264, y - 6, 106 * part, 4, ink); c.text(font, values[i], 418 - width, y, 10.5f, ink);
+        const float width = c.text(font, values[i], 0, y, letters, ink, 1, true);
+        if (i == Friend) { const float fit = std::min(1.0f, 220 / width); c.text(font, values[i], 418 - width * fit, y, letters * fit, ink); }
+        else if (i == MouseSpeed || i == TrackpadSpeed || i == GyroSpeed || i == Volume) {
+            const float part = i == Volume ? static_cast<float>(s.volume) / 100 : static_cast<float>(i == MouseSpeed ? s.mouse : i == GyroSpeed ? s.gyro_speed : s.trackpad) / 20;
+            c.frame(262, y - 7, 110, 7, ink, 0.8f); c.box(264, y - 5, 106 * part, 3, ink); c.text(font, values[i], 418 - width, y, letters, ink);
         } else {
-            c.text(font, values[i], 340 - width / 2, y, 10.5f, ink);
-            if (here && ((i != AspectRatio && i != Resolution) || can_scale)) for (const float d : {-1.0f, 1.0f}) { const float x = 340 + d * 78; c.fill({{x + d * 5, y - 4, x, y - 8}, {x, y - 8, x, y}, {x, y, x + d * 5, y - 4}}, bright); }
+            c.text(font, values[i], 340 - width / 2, y, letters, ink);
+            if (here && ((i != AspectRatio && i != Resolution) || can_scale)) for (const float d : {-1.0f, 1.0f}) { const float x = 340 + d * 78; c.fill({{x + d * 5, y - 3.5f, x, y - 7}, {x, y - 7, x, y}, {x, y, x + d * 5, y - 3.5f}}, bright); }
         }
     }
     const auto button = [&](float x, bool cross, const char *label) {
@@ -404,8 +410,9 @@ void draw_fps_counter(int window_height, std::uint64_t frames, const std::functi
         x += std::max(1, run);
     }
 }
-namespace { double mouse_x, mouse_y; int camera_seen; std::chrono::steady_clock::time_point camera_time; }
+namespace { double mouse_x, mouse_y, turn_right, turn_up; int camera_seen; std::chrono::steady_clock::time_point camera_time; }
 void mouse_moved(int dx, int dy) { mouse_x += dx; mouse_y += dy; }
+void camera_turned(double right, double up) { turn_right += right; turn_up += up; }
 bool mouse_camera_in_use() {
     if (camera_seen > 1) --camera_seen;
     else if (camera_seen == 1 && std::chrono::steady_clock::now() - camera_time > std::chrono::milliseconds(250)) camera_seen = 0;
@@ -423,8 +430,10 @@ std::pair<int, int> take_mouse(psprecomp::GuestMemory &m, std::uint32_t controll
     const float view = std::bit_cast<float>(m.load32(controller + 888u));
     const double zoom = view > 1 && view < 75 ? std::tan(view * 0.0087266) / std::tan(75 * 0.0087266) : 1.0;
     const Settings &s = settings(); const double turn = s.mouse * 0.005 * 65536.0 / 360.0 * zoom;
-    const int yaw = static_cast<int>(mouse_x * turn), pitch = static_cast<int>((s.invert ? mouse_y : -mouse_y) * turn);
-    mouse_x -= yaw / turn; mouse_y -= (s.invert ? pitch : -pitch) / turn;
+    const double degree = 65536.0 / 360.0 * zoom; static double rest_yaw = 0, rest_pitch = 0;      // rest: less than one of the game's steps
+    rest_yaw += mouse_x * turn + turn_right * degree; rest_pitch += (s.invert ? mouse_y : -mouse_y) * turn + turn_up * degree;
+    mouse_x = mouse_y = turn_right = turn_up = 0;
+    const int yaw = static_cast<int>(rest_yaw), pitch = static_cast<int>(rest_pitch); rest_yaw -= yaw; rest_pitch -= pitch;
     return {yaw, pitch};
 }
 void owe(std::uint32_t controller, const std::array<MouseTurn, 64> &turns, std::uint32_t frame) {
@@ -451,6 +460,8 @@ void mouse_turn_camera(psprecomp::GuestMemory &m, std::uint32_t camera, bool sam
     if (in_match) { if (const auto o = owed.find(controller); o != owed.end()) { yaw = o->second.yaw; pitch = o->second.pitch; o->second.yaw = o->second.pitch = 0; } }
     else std::tie(yaw, pitch) = take_mouse(m, controller);
     if (yaw == 0 && pitch == 0) return;
+    if (static const bool log = std::getenv("SCE_CAMERA_LOG") != nullptr; log) {     // tests: turned so far
+        static double right = 0, up = 0; right += yaw * 360.0 / 65536; up += pitch * 360.0 / 65536; std::cerr << "[camera] right " << right << " up " << up << "\n"; }
     const std::uint32_t rotation = m.load32(camera + 11060u) + 448u, pawn = m.load32(camera + 11068u) + 448u;
     const auto word = [&](std::uint32_t a) { return static_cast<std::int32_t>(m.load32(a)); };
     const auto wrap = [](int v) { return static_cast<int>(static_cast<std::int16_t>(v)); };

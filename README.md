@@ -53,6 +53,10 @@ The graphics card (OpenGL 4.5) draws at the smallest multiple of 480x272 that fi
 the sides, up to 32:9; Settings has the aspect ratio and resolution.
 Settings also has the frame rate (30, 60, 120, 144 or unlimited) and a frame rate counter. 30 is the original pace; the
 game runs at the same speed at every rate, only smoother. Videos stay at their own 30. Without OpenGL 4.5 the game falls back to the CPU renderer.
+The camera turns with the mouse, the right stick, or a swipe on the right trackpad of a Steam Controller (on a PlayStation
+controller its touchpad). A controller's gyro turns it too; Settings, Gyro: off, only while a thumb is on the trackpad or on the
+Steam Controller's right stick (On Touch, the default), or always. Trackpad and gyro have their own speeds; Invert Mouse
+also applies to the trackpad.
 Keys are listed at the top of `play.sh`. The log is `logs/play.txt`.
 
 **Your save is `host/SAVEDATA/`.** It is not in this repository, so back it up separately.
@@ -136,6 +140,8 @@ and `scripts/insync.py` compares where each of them has the players, frame by fr
 - Settings screen: the game still opens its credits page (class hash 0xA0BE4289, `GUIController` +0x64); the host draws
   over it with the disc's own menu font and sends Circle to leave. The word CREDITS is changed as HUD.INT is read.
 - `SCE_MOUSE=FIRST-LAST:DX,DY;...` moves the mouse in test runs.
+- `SCE_TOUCH` and `SCE_GYRO=FIRST-LAST:X,Y;...` with `SCE_FAKE_PADS=steam:1` swipe the trackpad (thousandths of its width per
+  picture) and turn the controller (degrees per second); `SCE_CAMERA_LOG=1` logs how far the camera turned.
 - Clearing ignores the depth test. Getting that wrong left old goggles pictures behind as fog.
 - Wide windows: `perspective()` in `host/main.cpp` widens the projection of the cameras `UGameEngine::Draw` makes; what
   the game leaves out as invisible follows from it. `fit_wide()` in `host/gl_renderer.cpp` puts HUD and menus in the

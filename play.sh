@@ -2,7 +2,7 @@
 # play.sh            - start the game from its menu, in a window
 # Space, C or Enter skips a video (not the ending).
 # play.sh MISSION    - skip the menu, e.g. ./play.sh 01_1_1_COLUMBIA (names are in maps.txt)
-# Mouse = camera (also IJKL or the right stick); speed, frame rate and more under Settings in the main menu.
+# Mouse = camera (also IJKL, the right stick, a controller's right trackpad or gyro); speed, frame rate and more under Settings in the main menu.
 # WASD move, Space=X, C=Circle, E=Square, R=Triangle, Q/F=L/R, arrows=D-pad, Enter=Start, Tab=Select, F11=full screen
 cd "$(dirname "$0")" || exit 1; mkdir -p logs
 # The graphics card draws, as sharp as the window is large; wide windows (21:9, 32:9) show more at the sides. SCE_RENDERER=cpu ./play.sh uses the old PSP-resolution renderer.

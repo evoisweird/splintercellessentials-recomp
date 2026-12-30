@@ -71,8 +71,58 @@ void fake_pads() {
         }
     }
 }
+// The right trackpad (a PlayStation controller's only one) and the gyro turn the camera.
+SDL_JoystickID id_of(SDL_GameController *c) { return c ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(c)) : -1; }
+bool thumb_down; float thumb_x, thumb_y; double up_y = 1, up_z = 0;       // up_: which way is up for the held controller, without its sideways part
+void gyro_on(SDL_GameController *c, bool on) {
+    for (const SDL_SensorType t : {SDL_SENSOR_GYRO, SDL_SENSOR_ACCEL}) if (SDL_GameControllerHasSensor(c, t)) SDL_GameControllerSetSensorEnabled(c, t, on ? SDL_TRUE : SDL_FALSE);
+}
+void touched(const SDL_ControllerTouchpadEvent &e, bool camera) {
+    SDL_GameController *const c = SDL_GameControllerFromInstanceID(e.which); if (!c || e.finger != 0 || e.touchpad != std::max(0, SDL_GameControllerGetNumTouchpads(c) - 1)) return;
+    if (e.type == SDL_CONTROLLERTOUCHPADUP) { if (c == pad) thumb_down = false; return; }
+    if (e.type == SDL_CONTROLLERTOUCHPADDOWN || c != pad || !thumb_down) { pad = c; input_in_use(kind_of(c)); }
+    else if (camera) {
+        // 10: 160 degrees from edge to edge. PlayStation trackpads are half as high as wide.
+        const Settings &s = settings(); const double turn = s.trackpad * 16.0, high = SDL_GameControllerGetVendor(c) == 0x054C ? 0.5 : 1.0;
+        camera_turned((e.x - thumb_x) * turn, (e.y - thumb_y) * turn * high * (s.invert ? 1 : -1));
+    }
+    thumb_down = true; thumb_x = e.x; thumb_y = e.y;
+}
+// The 2026 Steam Controller feels a thumb on its right stick: button 18 of 22 in SDL's driver.
+bool stick_touched() {
+    SDL_Joystick *const j = SDL_GameControllerGetJoystick(pad);
+    return SDL_GameControllerGetVendor(pad) == 0x28DE && SDL_JoystickNumButtons(j) == 22 && SDL_JoystickGetButton(j, 18) != 0;
+}
+void sensed(const SDL_ControllerSensorEvent &e, bool camera) {
+    static Uint64 before = 0; if (!pad || e.which != id_of(pad)) return;
+    if (e.sensor == SDL_SENSOR_ACCEL) {
+        const double size = std::sqrt(static_cast<double>(e.data[0]) * e.data[0] + static_cast<double>(e.data[1]) * e.data[1] + static_cast<double>(e.data[2]) * e.data[2]);
+        if (size > 1) { up_y += (e.data[1] / size - up_y) * 0.02; up_z += (e.data[2] / size - up_z) * 0.02; }
+        return;
+    }
+    if (e.sensor != SDL_SENSOR_GYRO) return;
+    const double passed = before && e.timestamp_us > before ? std::min(0.05, static_cast<double>(e.timestamp_us - before) / 1e6) : 0.004; before = e.timestamp_us;
+    const Settings &s = settings(); if (!camera || s.gyro == 0 || (s.gyro == 1 && !thumb_down && !stick_touched())) return;
+    // Turning left counts the same however far back the controller is tilted.
+    const double level = e.data[1] * up_y + e.data[2] * up_z, left = std::copysign(std::min(std::fabs(level) * 1.41, static_cast<double>(std::hypot(e.data[1], e.data[2]))), level), up = e.data[0];
+    const double speed = std::hypot(left, up), steady = std::min(1.0, speed / 0.03);        // a hand that holds still
+    const double turn = s.gyro_speed * 0.2 * passed * 57.29578 * steady; camera_turned(-left * turn, up * turn);     // 10: twice as far as the hand
+}
+// SCE_TOUCH and SCE_GYRO=FIRST-LAST:X,Y;...: thousandths of the trackpad per picture; degrees per second right and up, 60 pictures a second (tests, with SCE_FAKE_PADS)
+void fake_look() {
+    static const char *const swipes = std::getenv("SCE_TOUCH"), *const turns = std::getenv("SCE_GYRO"); static int picture = 0; if ((!swipes && !turns) || !pad) return;
+    ++picture; static float x = 0.5f, y = 0.5f; static bool down = false; int dx = 0, dy = 0;
+    const auto now = [&](const char *list) { for (const char *p = list; p; p = std::strchr(p, ';'), p = p ? p + 1 : p) { int a, b; if (std::sscanf(p, "%d-%d:%d,%d", &a, &b, &dx, &dy) == 4 && picture >= a && picture <= b) return true; } return false; };
+    if (const bool on = now(swipes); on || down) {
+        SDL_Event e{}; e.type = !on ? SDL_CONTROLLERTOUCHPADUP : down ? SDL_CONTROLLERTOUCHPADMOTION : SDL_CONTROLLERTOUCHPADDOWN; if (on && down) { x += static_cast<float>(dx) / 1000; y += static_cast<float>(dy) / 1000; } else x = y = 0.5f;
+        e.ctouchpad.which = id_of(pad); e.ctouchpad.touchpad = std::max(0, SDL_GameControllerGetNumTouchpads(pad) - 1); e.ctouchpad.x = x; e.ctouchpad.y = y; down = on; touched(e.ctouchpad, mouse_camera_in_use());
+    }
+    if (now(turns)) { SDL_Event e{}; e.type = SDL_CONTROLLERSENSORUPDATE; e.csensor.which = id_of(pad); e.csensor.sensor = SDL_SENSOR_GYRO; e.csensor.data[0] = static_cast<float>(dy) / 57.29578f; e.csensor.data[1] = static_cast<float>(-dx) / 57.29578f;
+        e.csensor.timestamp_us = static_cast<Uint64>(picture) * 16667u; sensed(e.csensor, mouse_camera_in_use()); }
+}
 void poll() {
-    fake_pads();
+    fake_pads(); fake_look();
+    static int gyro = 0; if (const int wanted = settings().gyro; (wanted != 0) != (gyro != 0)) { gyro = wanted; for (SDL_GameController *c : pads) gyro_on(c, gyro != 0); }
     static const bool testing = std::getenv("SCE_MOUSE") != nullptr; const bool camera = mouse_camera_in_use();
     if (!testing) hold_mouse(camera); else { static bool was = false; if (camera != was) std::cerr << "[mouse] " << ((was = camera) ? "turns the camera" : "free") << "\n"; test_mouse(); }
     // SCE_RESIZE=CALLS: tests a window size change after that many pictures
@@ -100,16 +150,19 @@ void poll() {
             else if (c == SDL_SCANCODE_ESCAPE) settings_type(TypingKey::Cancel);
             else if (e.key.keysym.sym == SDLK_v && (e.key.keysym.mod & KMOD_CTRL)) if (char *t = SDL_GetClipboardText()) { settings_type(std::string(t)); SDL_free(t); }
         }
-        else if (e.type == SDL_MOUSEMOTION && camera && (testing || SDL_GetRelativeMouseMode())) mouse_moved(e.motion.xrel, e.motion.yrel);
+        else if (e.type == SDL_CONTROLLERTOUCHPADDOWN || e.type == SDL_CONTROLLERTOUCHPADMOTION || e.type == SDL_CONTROLLERTOUCHPADUP) touched(e.ctouchpad, camera);
+        else if (e.type == SDL_CONTROLLERSENSORUPDATE) sensed(e.csensor, camera);
+        else if (e.type == SDL_MOUSEMOTION && camera && !thumb_down && (testing || SDL_GetRelativeMouseMode())) mouse_moved(e.motion.xrel, e.motion.yrel);
         else if (e.type == SDL_CONTROLLERDEVICEADDED) {
             SDL_GameController *c = SDL_GameControllerOpen(e.cdevice.which); if (!c) continue;
             if (std::find(pads.begin(), pads.end(), c) != pads.end()) { SDL_GameControllerClose(c); continue; }       // told twice
             pads.push_back(c); std::cerr << "[pad] " << (SDL_GameControllerName(c) ? SDL_GameControllerName(c) : "controller") << ", kind " << static_cast<int>(kind_of(c)) << "\n"; if (!pad) pad = c;
+            if (gyro) gyro_on(c, true);
             if (!input_known() && !std::getenv("SCE_PAD")) input_in_use(kind_of(c));
         }
         else if (e.type == SDL_CONTROLLERDEVICEREMOVED) {
             if (const auto gone = std::find(pads.begin(), pads.end(), SDL_GameControllerFromInstanceID(e.cdevice.which)); gone != pads.end()) {
-                SDL_GameController *const c = *gone; pads.erase(gone); SDL_GameControllerClose(c); if (pad == c) pad = pads.empty() ? nullptr : pads.back(); }
+                SDL_GameController *const c = *gone; pads.erase(gone); SDL_GameControllerClose(c); if (pad == c) { pad = pads.empty() ? nullptr : pads.back(); thumb_down = false; } }
         }
     }
     // After a restart or when one is unplugged: symbols for a controller that is there.

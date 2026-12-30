@@ -9,8 +9,9 @@
 #include <vector>
 namespace psprecomp { class GuestMemory; class Runtime; }
 namespace vcs {
-struct Settings { int mouse = 10; bool invert = false, full_screen = false; int scale = 0, aspect = 0, frame_rate = 30, fps = 0, fps_size = 1, fps_colour = 3; std::atomic<int> volume{100}; std::string friend_address; };
+struct Settings { int mouse = 10, trackpad = 10, gyro = 1, gyro_speed = 10; bool invert = false, full_screen = false; int scale = 0, aspect = 0, frame_rate = 30, fps = 0, fps_size = 1, fps_colour = 3; std::atomic<int> volume{100}; std::string friend_address; };
 // friend_address: who to play over the internet, "name or number[:port]"; empty for the home network only
+// gyro: 0 off, 1 while a thumb is on the right trackpad or stick, 2 always
 // scale: 0 matches the window. aspect: 0 matches the window, 1 16:9, 2 21:9, 3 32:9
 // frame_rate: 30 is the game's own pace; 60, 120, 144; 0 unlimited. fps: the counter. fps_size: small, medium, large. fps_colour: red, blue, yellow, green
 Settings &settings();                 // read from host/settings.ini on first use
@@ -43,6 +44,7 @@ std::vector<std::uint8_t> key_picture(const char *label, float w, float h, float
 
 // Mouse camera (main.cpp hooks the game's camera functions)
 void mouse_moved(int dx, int dy);
+void camera_turned(double right, double up);                 // degrees, from a trackpad or gyro
 void mouse_turn_camera(psprecomp::GuestMemory &memory, std::uint32_t camera, bool sam);
 // The frame rate counter: calls fill(x, y, w, h, rgb) in window pixels, y from the top. `frames`: shown by the game so far
 void draw_fps_counter(int window_height, std::uint64_t frames, const std::function<void(int, int, int, int, std::uint32_t)> &fill);
