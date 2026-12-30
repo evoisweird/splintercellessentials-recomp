@@ -57,6 +57,7 @@ The camera turns with the mouse, the right stick, or a swipe on the right trackp
 controller its touchpad). A controller's gyro turns it too; Settings, Gyro: off, only while a thumb is on the trackpad or on the
 Steam Controller's right stick (On Touch, the default), or always. Trackpad and gyro have their own speeds; Invert Mouse
 also applies to the trackpad.
+You can walk and look around at the same time; the PSP's own way, holding Circle and using the walking stick, still works too.
 Keys are listed at the top of `play.sh`. The log is `logs/play.txt`.
 
 **Your save is `host/SAVEDATA/`.** It is not in this repository, so back it up separately.

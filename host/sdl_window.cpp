@@ -5,6 +5,7 @@
 #include "settings.hpp"
 #include <SDL.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -73,6 +74,7 @@ void fake_pads() {
 }
 // The right trackpad (a PlayStation controller's only one) and the gyro turn the camera.
 SDL_JoystickID id_of(SDL_GameController *c) { return c ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(c)) : -1; }
+constexpr double kStickTurn = 140, kStickTilt = 0.7;     // degrees per second with the stick all the way
 bool thumb_down; float thumb_x, thumb_y; double up_y = 1, up_z = 0;       // up_: which way is up for the held controller, without its sideways part
 void gyro_on(SDL_GameController *c, bool on) {
     for (const SDL_SensorType t : {SDL_SENSOR_GYRO, SDL_SENSOR_ACCEL}) if (SDL_GameControllerHasSensor(c, t)) SDL_GameControllerSetSensorEnabled(c, t, on ? SDL_TRUE : SDL_FALSE);
@@ -193,10 +195,10 @@ void poll() {
         x += stick(SDL_CONTROLLER_AXIS_LEFTX); y += stick(SDL_CONTROLLER_AXIS_LEFTY);
         cx += stick(SDL_CONTROLLER_AXIS_RIGHTX); cy += stick(SDL_CONTROLLER_AXIS_RIGHTY);
     }
-    // SCE_PAD=FILE: test runs steer by writing "BUTTONS(hex) X Y" (sticks -1 to 1) to this file.
+    // SCE_PAD=FILE: test runs steer by writing "BUTTONS(hex) X Y [X Y]" (left and right stick, -1 to 1) to this file.
     static const char *pad_file = std::getenv("SCE_PAD");
     if (pad_file) if (std::FILE *f = std::fopen(pad_file, "r")) {
-        unsigned b = 0; float px = 0, py = 0; if (std::fscanf(f, "%x %f %f", &b, &px, &py) >= 1) { s.buttons |= b; x += px; y += py; }
+        unsigned b = 0; float px = 0, py = 0, qx = 0, qy = 0; if (std::fscanf(f, "%x %f %f %f %f", &b, &px, &py, &qx, &qy) >= 1) { s.buttons |= b; x += px; y += py; cx += qx; cy += qy; }
         std::fclose(f);
     }
     if (settings_visible()) {
@@ -208,7 +210,14 @@ void poll() {
         if (change.aspect) window_shape(settings().aspect);
         input = {}; input.buttons = settings_guest_buttons(); return;
     }
-    // The game turns its camera with "hold Circle + stick"; the right stick and IJKL do that chord.
+    // The right stick and IJKL turn the camera the way the mouse does, so that the left stick can go on walking.
+    static auto before = std::chrono::steady_clock::now(); const auto now = std::chrono::steady_clock::now();
+    const double passed = std::min(0.1, std::chrono::duration<double>(now - before).count()); before = now;
+    if (const double push = std::min(1.0, std::hypot(static_cast<double>(cx), static_cast<double>(cy))); push > 0 && mouse_camera_in_use()) {
+        const double turn = kStickTurn * std::pow(push, 2.0) / std::hypot(static_cast<double>(cx), static_cast<double>(cy)) * passed;     // finer near the middle
+        camera_turned(cx * turn, -cy * turn * kStickTilt); cx = cy = 0;
+    }
+    // Elsewhere they do what the game has for it: hold Circle + stick.
     if (cx != 0.0f || cy != 0.0f) { s.buttons |= Circle; x = cx; y = cy; }
     s.analog_x = axis(x); s.analog_y = axis(y); input = s;
 }
