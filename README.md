@@ -17,7 +17,7 @@ Compared with the game on a PSP:
 - **Modern camera controls:** mouse, right stick, trackpad or gyro, and you can walk while you look around.
 - **Controllers:** Xbox, PlayStation and the 2026 Steam Controller, which works without Steam.
 - **Matching button symbols:** they switch between keyboard, Xbox and PlayStation as you change what you play with.
-- **Multiplayer:** on one PC, over the home network or over the internet.
+- **Multiplayer:** on one PC, over the home network or over the internet (over the internet not tested but should work).
 - **Settings menu:** in the main menu, in place of Credits.
 - **Linux installer:** builds the game on your PC from your own copy.
 
