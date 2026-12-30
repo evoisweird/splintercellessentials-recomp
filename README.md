@@ -1,6 +1,6 @@
 # Splinter Cell Essentials (PSP) on Linux
 
-DISCLAMER! This was made entirely by Claude Code
+DISCLAIMER! This was made entirely by Claude Code
 
 The PSP game translated ahead of time from its MIPS code to C++ and run natively, using
 [PSPRecomp](https://github.com/jessicanataliagta/PSPRecomp) (MIT) and a host built on its GTA profile.
@@ -179,8 +179,7 @@ and `scripts/insync.py` compares where each of them has the players, frame by fr
 ## License
 
 [MIT](LICENSE). Parts of `host/` come from [PSPRecomp](https://github.com/jessicanataliagta/PSPRecomp), also MIT. The subtitle
-letters are made from Liberation Sans (SIL Open Font License 1.1). `host/base/ge_gpu_hdr_shaders.inc`, which this port doesn't use, is not MIT: it is
-SimulateHDR from ProperShaders, a fork of [Blooming HDR](https://github.com/BlueSkyDefender/Depth3D) by Jose Negrete
-(BlueSkyDefender), changed by PSPRecomp, under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+letters are made from Liberation Sans (SIL Open Font License 1.1). The unchanged copy of PSPRecomp in `third_party/` also
+holds its SimulateHDR shaders, which this port doesn't use; they are under CC BY-SA 4.0, with their own notice.
 
 These licenses cover the port's code only, not the game, which belongs to its owners.
