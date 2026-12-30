@@ -45,6 +45,7 @@ bool test_mouse() {
     return true;
 }
 Input kind_of(SDL_GameController *c) {
+    if (SDL_GameControllerGetVendor(c) == 0x28DE) return Input::Xbox;    // Valve: Steam Controllers have A, B, X and Y
     switch (SDL_GameControllerGetType(c)) {
     case SDL_CONTROLLER_TYPE_PS3: return Input::Ps3; case SDL_CONTROLLER_TYPE_PS4: return Input::Ps4; case SDL_CONTROLLER_TYPE_PS5: return Input::Ps5;
     case SDL_CONTROLLER_TYPE_XBOX360: return Input::Xbox360; default: break; }
@@ -55,7 +56,7 @@ Input kind_of(SDL_GameController *c) {
 // SCE_FAKE_PADS=ps5:300,xbox:500,key:700: made-up controllers, each touched at that picture (tests)
 void fake_pads() {
     static const char *const list = std::getenv("SCE_FAKE_PADS"); static int picture = 0; if (!list) return;
-    struct Kind { const char *name; unsigned vendor, product; int index = -1; }; static Kind kinds[]{{"ps3", 0x054C, 0x0268}, {"ps4", 0x054C, 0x09CC}, {"ps5", 0x054C, 0x0CE6}, {"x360", 0x045E, 0x028E}, {"xbox", 0x045E, 0x02EA}};
+    struct Kind { const char *name; unsigned vendor, product; int index = -1; }; static Kind kinds[]{{"ps3", 0x054C, 0x0268}, {"ps4", 0x054C, 0x09CC}, {"ps5", 0x054C, 0x0CE6}, {"x360", 0x045E, 0x028E}, {"xbox", 0x045E, 0x02EA}, {"steam", 0x28DE, 0x1304}};
     ++picture;
     for (const char *p = list; p; p = std::strchr(p, ','), p = p ? p + 1 : p) {
         char name[8] = ""; int at = 0; if (std::sscanf(p, "%7[^:]:%d", name, &at) != 2) continue;

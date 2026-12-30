@@ -61,6 +61,8 @@ Keys are listed at the top of `play.sh`. The log is `logs/play.txt`.
 
 The symbols follow what you touched last: keys (Space, C, E, R, Q, F, WASD), an Xbox controller (A, B, X, Y, LB, RB) or a
 PlayStation controller (its own symbols, L1, R1). Several controllers can be connected; the one touched last plays.
+The 2026 Steam Controller works directly, without Steam, and shows the Xbox symbols; that needs a recent SDL 3 (3.4.22 works),
+with an older one it acts as a keyboard and mouse unless Steam passes it on.
 Controllers of other makes count as Xbox ones, and so does a PlayStation controller that Steam passes on as an Xbox one. The symbols
 change at once, the wording of instructions ("the WASD keys", "the left stick", English only) with the next mission or menu.
 
