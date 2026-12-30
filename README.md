@@ -65,7 +65,20 @@ search in the other; games show up by themselves. For a second copy on the same 
 `./play.sh` (an installed game has both scripts in its folder); it keeps its own profile in `player2/`.
 
 If the other PC's game doesn't show up, its firewall may be in the way: it has to let in UDP ports 10070 to 10077. Guest
-Wi-Fi networks often keep PCs apart too. Playing over the internet is not possible yet.
+Wi-Fi networks often keep PCs apart too.
+
+**Over the internet:** both players enter the other's address under Settings, Friend's Address (select it, then type or
+paste with Ctrl+V), and then host and search as usual. Two kinds of address work:
+
+- [Tailscale](https://tailscale.com) or a similar private network: install it on both PCs, share one with the other, and
+  use the 100.x.y.z address it shows. Nothing to set up on the router.
+- The public address of each home. Most routers let the game through by themselves when both addresses are filled in. If
+  not, forward UDP port 10070 on both routers, or use Tailscale. Providers that share one address between several homes
+  need Tailscale.
+
+A match runs at full speed up to a ping of about 100 ms and gets slower beyond that: 14 frames a second at 140 ms, 10 at
+200. Apart from the home network, the game only takes in packets from the friend's address. They are not encrypted,
+except by Tailscale. If the friend plays with `play2.sh`, add its port to the address, `:10071`.
 
 Both copies wait for each other, so a match is only as fast as the slower PC. Without a graphics card (most virtual
 machines) the processor draws, and the Auto resolution is then the PSP's own; a higher one makes the match slow for both.
@@ -75,7 +88,7 @@ the same frames in step. For the same reason `host/same_math.cpp` replaces the s
 slightly between PCs.
 
 `host/adhoc.inc` carries the PSP's wireless play over UDP. It listens only once Multiplayer is chosen, and
-only to local addresses. `scripts/two.sh` runs two hidden copies for tests, also as if on two PCs with a bad network,
+only to local addresses and the friend's. `scripts/two.sh` runs two hidden copies for tests, also as if on two PCs with a bad network,
 and `scripts/insync.py` compares where each of them has the players, frame by frame.
 
 ## What is where

@@ -1,15 +1,17 @@
 // The PSP's wireless "ad hoc" play, carried over UDP. Included in sce_hle.inc.
 // The game makes or joins a named group, then sends packets to everyone in it; it uses no streams (Ptp).
 // Every copy has a made-up console address and takes the first free port from kFirstPort on. It says hello on all of
-// those ports, on this PC and to everyone on its local networks; packets go straight to the copies heard from.
+// those ports, on this PC and to everyone on its local networks, and to the friend in the settings; packets go straight to the copies heard from.
 #include <arpa/inet.h>
 #include <deque>
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <random>
 #include <sys/socket.h>
+#include <thread>
 #include <unistd.h>
 #include "settings.hpp"
 namespace vcs::adhoc {
@@ -48,6 +50,23 @@ const Mac &address() {
     char text[13]; for (std::size_t i = 0; i < 6u; ++i) std::snprintf(text + i * 2u, 3u, "%02x", static_cast<unsigned>(self[i]));
     ::setenv("SCE_NET_ADDRESS", text, 1); return self;
 }
+// The friend from the settings, for play over the internet. Both players enter each other's address: that lets the
+// packets through most home routers, and nobody else's are taken in.
+std::atomic<in_addr_t> friend_ip{0}; std::uint16_t friend_port = kFirstPort;
+void find_friend() {
+    std::string name = settings().friend_address; friend_ip = 0; friend_port = kFirstPort; if (name.empty()) return;
+    if (const auto colon = name.rfind(':'); colon != std::string::npos) {
+        const int port = std::atoi(name.c_str() + colon + 1); if (port > 0 && port < 65536) friend_port = static_cast<std::uint16_t>(port);
+        name.resize(colon);
+    }
+    std::thread([name] {       // looking up a name can take a while
+        addrinfo want{}, *list = nullptr; want.ai_family = AF_INET; want.ai_socktype = SOCK_DGRAM;
+        const int error = ::getaddrinfo(name.c_str(), nullptr, &want, &list);
+        if (error == 0 && list) { friend_ip = reinterpret_cast<const sockaddr_in *>(list->ai_addr)->sin_addr.s_addr; std::cerr << "[net] friend's address found\n"; }
+        else std::cerr << "[net] cannot find the friend's address: " << gai_strerror(error) << "\n";
+        if (list) ::freeaddrinfo(list);
+    }).detach();
+}
 void open() {
     if (fd >= 0) return;
     const int s = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0); if (s < 0) return;
@@ -55,7 +74,7 @@ void open() {
     const int yes = 1; ::setsockopt(s, SOL_SOCKET, SO_BROADCAST, &yes, sizeof yes);
     for (std::uint16_t i = 0; i < kPorts; ++i) {
         sockaddr_in a{}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_ANY); a.sin_port = htons(static_cast<std::uint16_t>(kFirstPort + i));
-        if (::bind(s, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0) { fd = s; std::cerr << "[net] on port " << kFirstPort + i << "\n"; return; }
+        if (::bind(s, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0) { fd = s; find_friend(); std::cerr << "[net] on port " << kFirstPort + i << "\n"; return; }
     }
     ::close(s); std::cerr << "[net] ports " << kFirstPort << " to " << kFirstPort + kPorts - 1 << " are all in use\n";
 }
@@ -78,7 +97,7 @@ const std::vector<in_addr_t> &everywhere() {
     }
     return all;
 }
-// Home networks and this PC; nothing from the internet.
+// Home networks and this PC. From anywhere else only the friend is let in.
 bool is_local(in_addr_t address) {
     const std::uint32_t a = ntohl(address);
     return a >> 24 == 127u || a >> 24 == 10u || a >> 20 == 0xAC1u || a >> 16 == 0xC0A8u || a >> 16 == 0xA9FEu;
@@ -101,6 +120,8 @@ void send(Kind kind, const Mac &to, std::uint16_t from_port, std::uint16_t to_po
         }
         if (found) return;
     }
+    if (const in_addr_t ip = friend_ip) { sockaddr_in a{}; a.sin_family = AF_INET; a.sin_addr.s_addr = ip; a.sin_port = htons(friend_port); put(a); }
+    if (kind == Hello && !joined) return;       // looking for a game: only opens the way to the friend
     for (const in_addr_t where : everywhere()) for (std::uint16_t i = 0; i < kPorts; ++i) {
         sockaddr_in a{}; a.sin_family = AF_INET; a.sin_addr.s_addr = where; a.sin_port = htons(static_cast<std::uint16_t>(kFirstPort + i)); put(a);
     }
@@ -112,7 +133,7 @@ void poll() {
     for (;;) {
         sockaddr_in at{}; socklen_t at_size = sizeof at;
         auto n = ::recvfrom(fd, in.data(), in.size(), 0, reinterpret_cast<sockaddr *>(&at), &at_size); if (n < 0) break;
-        if (static_cast<std::size_t>(n) < sizeof(Header) || !is_local(at.sin_addr.s_addr)) continue;
+        if (static_cast<std::size_t>(n) < sizeof(Header) || (!is_local(at.sin_addr.s_addr) && (friend_ip == 0u || at.sin_addr.s_addr != friend_ip))) continue;
         Header h; std::memcpy(&h, in.data(), sizeof h); if (std::memcmp(h.magic, kMagic, 4) != 0 || h.from == address()) continue;
         std::uint32_t number; std::memcpy(&number, h.number, 4);
         if (!peers.contains(h.from)) {
@@ -140,7 +161,7 @@ void poll() {
         (void)::sendto(fd, again[i].bytes.data(), again[i].bytes.size(), 0, reinterpret_cast<const sockaddr *>(&again[i].to), sizeof again[i].to);
         again.erase(again.begin() + static_cast<std::ptrdiff_t>(i));
     }
-    if (joined && now >= next_beacon) { next_beacon = now + std::chrono::milliseconds(250); if (now - last_buttons > std::chrono::seconds(1)) send(Hello, {}, 0, 0, nullptr, 0); }
+    if ((joined || friend_ip != 0u) && now >= next_beacon) { next_beacon = now + std::chrono::milliseconds(250); if (now - last_buttons > std::chrono::seconds(1)) send(Hello, {}, 0, 0, nullptr, 0); }
 }
 void later(Event e, int ms) { events.emplace_back(Clock::now() + std::chrono::milliseconds(ms), e); }
 void join(const Group &g) {

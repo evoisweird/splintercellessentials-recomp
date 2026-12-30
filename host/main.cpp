@@ -243,6 +243,14 @@ void clock_step(Runtime &rt, AllegrexContext &ctx) { if (own_pace()) psprecomp::
 // UGameEngine::Tick(seconds): the main loop took them from two of those floats.
 void exact_tick(Runtime &rt, AllegrexContext &ctx) {
     if (frame_step > 0 && std::abs(ctx.fpr[12] - frame_step) < 0.004) ctx.fpr[12] = static_cast<float>(frame_step);
+#ifdef SCE_MENU
+    // A match: both copies must take the very same steps, also for the first frame, which can come out shorter on one.
+    if (vcs::match_running() && ctx.fpr[12] > 0) {
+        static const bool diag = std::getenv("SCE_NET_POSITIONS") != nullptr;
+        if (diag && std::abs(ctx.fpr[12] - 0.05f) > 0.001f) std::cerr << "[net-step] " << ctx.fpr[12] << "\n";
+        ctx.fpr[12] = 0.05f;
+    }
+#endif
     psprecomp::recomp_unit_0106(rt, ctx);
 }
 #ifdef SCE_MENU

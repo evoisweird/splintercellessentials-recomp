@@ -5,10 +5,12 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <string>
 #include <vector>
 namespace psprecomp { class GuestMemory; class Runtime; }
 namespace vcs {
-struct Settings { int mouse = 10; bool invert = false, full_screen = false; int scale = 0, aspect = 0, frame_rate = 30, fps = 0, fps_size = 1, fps_colour = 3; std::atomic<int> volume{100}; };
+struct Settings { int mouse = 10; bool invert = false, full_screen = false; int scale = 0, aspect = 0, frame_rate = 30, fps = 0, fps_size = 1, fps_colour = 3; std::atomic<int> volume{100}; std::string friend_address; };
+// friend_address: who to play over the internet, "name or number[:port]"; empty for the home network only
 // scale: 0 matches the window. aspect: 0 matches the window, 1 16:9, 2 21:9, 3 32:9
 // frame_rate: 30 is the game's own pace; 60, 120, 144; 0 unlimited. fps: the counter. fps_size: small, medium, large. fps_colour: red, blue, yellow, green
 Settings &settings();                 // read from host/settings.ini on first use
@@ -22,6 +24,10 @@ bool settings_visible();
 struct SettingsKeys { bool up, down, left, right, select, back; };
 struct SettingsChange { bool full_screen, size, aspect; };
 SettingsChange settings_input(const SettingsKeys &keys, bool can_scale);
+bool settings_typing();                                      // the friend's address is being typed: keys are text now
+void settings_type(const std::string &text);                 // typed or pasted
+enum class TypingKey { Erase, Done, Cancel };
+void settings_type(TypingKey key);
 std::uint32_t settings_guest_buttons();                      // what the game gets while the screen is open
 const std::vector<std::uint8_t> &settings_picture(int w, int h, bool can_scale);   // w: wider than 480:272 is fine
 // The game's English text with CREDITS renamed; other files come back unchanged. Remove the file after opening it if `temporary`.
@@ -42,5 +48,6 @@ void match_other_turn(std::uint32_t frame, std::uint32_t controller);           
 MouseTurns match_turns();                                                                              // the last own ones, to send
 void match_received(const MouseTurns &turns);
 void match_over();
+bool match_running();
 bool mouse_camera_in_use();                                  // call once per picture: the game turned its camera just now
 }

@@ -18,9 +18,13 @@ namespace vcs {
 namespace {
 const char *const kFile = "host/settings.ini";
 constexpr int kRates[5]{30, 60, 120, 144, 0};
-enum Row { MouseSpeed, InvertMouse, FullScreen, AspectRatio, Resolution, FrameRate, FpsCounter, FpsSize, FpsColour, Volume, Back, Rows };
+enum Row { MouseSpeed, InvertMouse, FullScreen, AspectRatio, Resolution, FrameRate, FpsCounter, FpsSize, FpsColour, Volume, Friend, Back, Rows };
 // True once per 50 ms at most: the menu's own pace, for what counts pictures.
 struct Beat { std::chrono::steady_clock::time_point last{}; bool operator()() { const auto now = std::chrono::steady_clock::now(); if (now - last < std::chrono::milliseconds(45)) return false; last = now; return true; } };
+std::string address_only(const std::string &text) {
+    std::string r; for (const char c : text) if (std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == ':') r += c;
+    return r.substr(0, 80);
+}
 void read(Settings &s) {
     std::ifstream in(kFile); std::string line;
     while (std::getline(in, line)) {
@@ -36,6 +40,7 @@ void read(Settings &s) {
         else if (key == "FpsSize") s.fps_size = std::clamp(v, 0, 2);
         else if (key == "FpsColour") s.fps_colour = std::clamp(v, 0, 3);
         else if (key == "Volume") s.volume = std::clamp(v, 0, 100);
+        else if (key == "FriendAddress") s.friend_address = address_only(line.substr(at + 1));
     }
 }
 // A small TrueType reader: enough for the menu font on the disc (simple and composite outlines, no hinting).
@@ -157,13 +162,13 @@ struct Canvas {
     }
 };
 Font font; bool enabled, dirty = true; int row; std::uint32_t controller; unsigned pictures;
-enum { Closed, Open, Leaving } state = Closed; int leaving; SettingsKeys last{true, true, true, true, true, true}; int held;
+enum { Closed, Open, Leaving } state = Closed; int leaving; SettingsKeys last{true, true, true, true, true, true}; int held; bool typing; std::string typed;
 constexpr std::uint32_t kGuiController = 0xA577636Du, kCreditsPage = 0xA0BE4289u;   // hashed class names
 }
 Settings &settings() { static Settings s; static const bool once = (read(s), true); (void)once; return s; }
 void save_settings() {
     const Settings &s = settings(); std::ofstream o(kFile, std::ios::trunc);
-    o << "[Settings]\nMouseSensitivity=" << s.mouse << "\nInvertMouse=" << s.invert << "\nFullScreen=" << s.full_screen << "\nResolution=" << s.scale << "\nAspectRatio=" << s.aspect << "\nFrameRate=" << s.frame_rate << "\nFpsCounter=" << s.fps << "\nFpsSize=" << s.fps_size << "\nFpsColour=" << s.fps_colour << "\nVolume=" << s.volume << "\n";
+    o << "[Settings]\nMouseSensitivity=" << s.mouse << "\nInvertMouse=" << s.invert << "\nFullScreen=" << s.full_screen << "\nResolution=" << s.scale << "\nAspectRatio=" << s.aspect << "\nFrameRate=" << s.frame_rate << "\nFpsCounter=" << s.fps << "\nFpsSize=" << s.fps_size << "\nFpsColour=" << s.fps_colour << "\nVolume=" << s.volume << "\nFriendAddress=" << s.friend_address << "\n";
     if (!o) std::cerr << "[settings] cannot write " << kFile << "\n";
 }
 void apply_volume(void *samples, std::size_t bytes) {
@@ -187,10 +192,21 @@ void settings_watch(const psprecomp::GuestMemory &m) {
     if (state == Closed && credits) { state = Open; row = 0; dirty = true; last = {true, true, true, true, true, true}; }
     if (state == Leaving) leaving = credits ? std::max(1, leaving + 1) : std::min(0, leaving - 1);
 }
+bool settings_typing() { return typing; }
+void settings_type(const std::string &text) { if (typing) { typed = address_only(typed + text); dirty = true; } }
+void settings_type(TypingKey key) {
+    if (!typing) return;
+    dirty = true;
+    if (key == TypingKey::Erase) { if (!typed.empty()) typed.pop_back(); return; }
+    if (key == TypingKey::Done) { settings().friend_address = typed; save_settings(); }
+    typing = false; last = {true, true, true, true, true, true};      // the key that ended it does nothing else
+}
 std::uint32_t settings_guest_buttons() { return state == Leaving && leaving > 0 && leaving % 30 < 6 ? 0x2000u : 0u; }   // Circle: back
+namespace { bool hit_any(const SettingsKeys &k) { return (k.select && !last.select) || (k.back && !last.back); } }
 SettingsChange settings_input(const SettingsKeys &k, bool can_scale) {
     SettingsChange change{}; Settings &s = settings(); const bool any = k.up || k.down || k.left || k.right || k.select || k.back;
     if (state == Leaving && leaving < -8 && !any) state = Closed;
+    if (typing) { if (hit_any(k)) settings_type(k.back ? TypingKey::Cancel : TypingKey::Done); else last = k; return change; }   // a gamepad
     static Beat beat; const bool counted = beat();
     held = k.left || k.right ? held + counted : 0;
     const bool repeat = counted && held > 8 && held % 2 == 0 && (row == MouseSpeed || row == Volume);
@@ -210,6 +226,7 @@ SettingsChange settings_input(const SettingsKeys &k, bool can_scale) {
             else if (row == FpsSize) s.fps_size = (s.fps_size + turn + 3) % 3;
             else if (row == FpsColour) s.fps_colour = (s.fps_colour + turn + 4) % 4;
             else if (row == Volume) s.volume = std::clamp(s.volume + step * 5, 0, 100);
+            else if (row == Friend && select) { typing = true; typed = s.friend_address; }
         }
         if (hit(&SettingsKeys::back) || (row == Back && select)) { state = Leaving; leaving = 0; save_settings(); }
     }
@@ -217,6 +234,7 @@ SettingsChange settings_input(const SettingsKeys &k, bool can_scale) {
 }
 const std::vector<std::uint8_t> &settings_picture(int w, int h, bool can_scale) {
     static Canvas c; const Settings &s = settings();
+    const auto upper = [](std::string t) { for (char &l : t) l = static_cast<char>(std::toupper(static_cast<unsigned char>(l))); return t; };
     if (!dirty && c.w == w && c.h == h) return c.px;
     dirty = false; c.w = w; c.h = h; c.s = static_cast<float>(h) / 272.0f; c.ox = (static_cast<float>(w) - 480.0f * c.s) / 2; c.px.assign(static_cast<std::size_t>(w) * h * 4u, 255u);
     constexpr Color bright{206, 232, 200}, dim{52, 82, 62}, line{112, 160, 118}, edge{44, 84, 58};
@@ -238,15 +256,17 @@ const std::vector<std::uint8_t> &settings_picture(int w, int h, bool can_scale) 
     static constexpr const char *shapes[4]{"MATCH WINDOW", "16:9", "21:9", "32:9"};
     static constexpr const char *sizes[3]{"SMALL", "MEDIUM", "LARGE"}, *colours[4]{"RED", "BLUE", "YELLOW", "GREEN"};
     const std::string values[Rows]{std::to_string(s.mouse), on(s.invert), on(s.full_screen), can_scale ? shapes[s.aspect] : "16:9", !can_scale ? "480 X 272" : s.scale ? size() : "MATCH WINDOW",
-        s.frame_rate ? std::to_string(s.frame_rate) : "UNLIMITED", on(s.fps != 0), sizes[s.fps_size], colours[s.fps_colour], std::to_string(static_cast<int>(s.volume)), ""};
-    const char *names[Rows]{"MOUSE SPEED", "INVERT MOUSE", "FULL SCREEN", "ASPECT RATIO", "RESOLUTION", "FRAME RATE", "FPS COUNTER", "FPS SIZE", "FPS COLOUR", "VOLUME", "BACK"};
+        s.frame_rate ? std::to_string(s.frame_rate) : "UNLIMITED", on(s.fps != 0), sizes[s.fps_size], colours[s.fps_colour], std::to_string(static_cast<int>(s.volume)), typing ? upper(typed) + "_" : s.friend_address.empty() ? "NONE" : upper(s.friend_address), ""};
+    const char *names[Rows]{"MOUSE SPEED", "INVERT MOUSE", "FULL SCREEN", "ASPECT RATIO", "RESOLUTION", "FRAME RATE", "FPS COUNTER", "FPS SIZE", "FPS COLOUR", "VOLUME", "FRIEND'S ADDRESS", "BACK"};
+    constexpr float step = 14.3f;
     for (int i = 0; i < Rows; ++i) {
-        const float y = 66.5f + static_cast<float>(i) * 15.5f; const bool here = i == row; const Color ink = here ? bright : dim;
-        if (here) { c.box(52, y - 11.5f, 376, 15.5f, {20, 44, 28}); c.frame(52, y - 11.5f, 376, 15.5f, line, 0.7f); }
+        const float y = 65.5f + static_cast<float>(i) * step; const bool here = i == row; const Color ink = here ? bright : dim;
+        if (here) { c.box(52, y - 11, 376, step, {20, 44, 28}); c.frame(52, y - 11, 376, step, line, 0.7f); }
         c.text(font, names[i], 62, y, 10.5f, ink);
         if (i == Back) continue;
         const float width = c.text(font, values[i], 0, y, 10.5f, ink, 1, true);
-        if (i == MouseSpeed || i == Volume) {
+        if (i == Friend) { const float fit = std::min(1.0f, 220 / width); c.text(font, values[i], 418 - width * fit, y, 10.5f * fit, ink); }
+        else if (i == MouseSpeed || i == Volume) {
             const float part = i == MouseSpeed ? static_cast<float>(s.mouse) / 20 : static_cast<float>(s.volume) / 100;
             c.frame(262, y - 8, 110, 8, ink, 0.8f); c.box(264, y - 6, 106 * part, 4, ink); c.text(font, values[i], 418 - width, y, 10.5f, ink);
         } else {
@@ -261,7 +281,8 @@ const std::vector<std::uint8_t> &settings_picture(int w, int h, bool can_scale) 
         else { std::vector<Canvas::Line> o; for (const float r : {4.2f, 3.0f}) for (int i = 0; i < 24; ++i) { float a = static_cast<float>(i) * 0.2618f, b = a + 0.2618f; if (r < 4) std::swap(a, b); o.push_back({x + r * std::cos(a), 252 + r * std::sin(a), x + r * std::cos(b), 252 + r * std::sin(b)}); } c.fill(o, bright); }
         c.text(font, label, x + 21, 256, 10.5f, bright);
     };
-    button(31, false, "BACK"); button(374, true, "SELECT");
+    if (typing) { c.text(font, "ESC: CANCEL", 22, 256, 10.5f, bright); c.text(font, "ENTER: SAVE", 458 - c.text(font, "ENTER: SAVE", 0, 256, 10.5f, bright, 1, true), 256, 10.5f, bright); }
+    else { button(31, false, "BACK"); button(374, true, "SELECT"); }
     return c.px;
 }
 std::filesystem::path settings_text_file(const std::filesystem::path &file, bool &temporary) {
@@ -335,6 +356,7 @@ MouseTurns match_turns() {
     return out;
 }
 void match_received(const MouseTurns &turns) { for (const MouseTurn &t : turns) if (t.frame != 0xFFFFFFFFu) other_turns[t.frame % 64u] = t; }
+bool match_running() { return in_match; }
 void match_over() { in_match = false; owed.clear(); own_turns = {}; other_turns = {}; }
 void mouse_turn_camera(psprecomp::GuestMemory &m, std::uint32_t camera, bool sam) {
     camera_seen = 8; camera_time = std::chrono::steady_clock::now();

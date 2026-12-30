@@ -49,17 +49,30 @@ void poll() {
     // SCE_RESIZE=CALLS: tests a window size change after that many pictures
     static int resize = [] { const char *t = std::getenv("SCE_RESIZE"); return t ? std::atoi(t) : 0; }();
     if (resize > 0 && --resize == 0) SDL_SetWindowSize(window, 2560, 1440);
+    if (settings_typing() != (SDL_IsTextInputActive() == SDL_TRUE)) {
+        if (!settings_typing()) SDL_StopTextInput(); else { SDL_StartTextInput(); }
+    }
+    if (static const char *const t = std::getenv("SCE_TYPE"); t && settings_typing()) {     // tests: typed, and Enter a little later
+        static int calls = 0; if (++calls == 1) settings_type(std::string(t)); if (calls == 60) settings_type(TypingKey::Done); }
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_QUIT) closed = true;
         else if (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.scancode == SDL_SCANCODE_F11)
             { settings().full_screen = !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP); full_screen(settings().full_screen); save_settings(); }
+        else if (e.type == SDL_TEXTINPUT) settings_type(std::string(e.text.text));
+        else if (e.type == SDL_KEYDOWN && settings_typing()) {
+            const auto c = e.key.keysym.scancode;
+            if (c == SDL_SCANCODE_BACKSPACE) settings_type(TypingKey::Erase);
+            else if (c == SDL_SCANCODE_RETURN || c == SDL_SCANCODE_KP_ENTER) settings_type(TypingKey::Done);
+            else if (c == SDL_SCANCODE_ESCAPE) settings_type(TypingKey::Cancel);
+            else if (e.key.keysym.sym == SDLK_v && (e.key.keysym.mod & KMOD_CTRL)) if (char *t = SDL_GetClipboardText()) { settings_type(std::string(t)); SDL_free(t); }
+        }
         else if (e.type == SDL_MOUSEMOTION && camera && (testing || SDL_GetRelativeMouseMode())) mouse_moved(e.motion.xrel, e.motion.yrel);
         else if (e.type == SDL_CONTROLLERDEVICEADDED && !pad) pad = SDL_GameControllerOpen(e.cdevice.which);
         else if (e.type == SDL_CONTROLLERDEVICEREMOVED && pad && !SDL_GameControllerGetAttached(pad)) { SDL_GameControllerClose(pad); pad = nullptr; }
     }
     HostInputState s{}; float x = 0, y = 0, cx = 0, cy = 0;
-    const Uint8 *k = SDL_GetKeyboardState(nullptr);
+    static const Uint8 none[SDL_NUM_SCANCODES]{}; const Uint8 *k = settings_typing() ? none : SDL_GetKeyboardState(nullptr);
     const auto key = [&](SDL_Scancode c, std::uint32_t b) { if (k[c]) s.buttons |= b; };
     key(SDL_SCANCODE_UP, Up); key(SDL_SCANCODE_DOWN, Down); key(SDL_SCANCODE_LEFT, Left); key(SDL_SCANCODE_RIGHT, Right);
     key(SDL_SCANCODE_SPACE, Cross); key(SDL_SCANCODE_E, Square); key(SDL_SCANCODE_R, Triangle); key(SDL_SCANCODE_C, Circle);
