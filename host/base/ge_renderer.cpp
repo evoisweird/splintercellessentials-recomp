@@ -1,5 +1,6 @@
 #include "ge_renderer.hpp"
 #include "ge_gpu_backend.hpp"
+#include "gl_renderer.hpp"
 #include "vcs_config.hpp"
 #include "vcs_project2dfx.hpp"
 #include "vcs_fps_overlay.hpp"
@@ -2652,6 +2653,7 @@ FragmentSetup make_fragment_setup(const std::array<std::uint32_t, 256> &commands
     setup.depth_test_enabled = (data24(commands[0x23u]) & 1u) != 0u;
     setup.depth_function = data24(commands[0xDEu]) & 7u;
     setup.depth_write_enabled = (data24(commands[0xE7u]) & 1u) == 0u;
+    if (setup.clear_mode) { setup.depth_test_enabled = false; setup.depth_write_enabled = setup.clear_depth; }   // clearing ignores the depth test
     const std::uint32_t blend_mode = data24(commands[0xDFu]);
     setup.blend_enabled = (data24(commands[0x21u]) & 1u) != 0u;
     setup.blend_equation = (blend_mode >> 8u) & 7u;
@@ -2896,6 +2898,7 @@ bool depth_test_and_write(psprecomp::GuestMemory &memory, const FragmentSetup &s
     return passed;
 }
 
+void gl_submit_rectangle(const psprecomp::GuestMemory &memory, const FragmentSetup &setup, const Vertex &a, const Vertex &b);
 void rasterize_rectangle(psprecomp::GuestMemory &memory,
                          const std::array<std::uint32_t, 256> &commands,
                          const FragmentSetup &setup,
@@ -2903,6 +2906,7 @@ void rasterize_rectangle(psprecomp::GuestMemory &memory,
     record_screen_vertex(stats, a);
     record_screen_vertex(stats, b);
     if (!setup.valid) return;
+    if (gl_active()) { gl_submit_rectangle(memory, setup, a, b); if (!gl_compare()) return; }
     // The triangle path has skipped GPU-owned surfaces since Stage 35; this one
     // never did, so every sceGuClear and every full-screen blit into the surface
     // the swapchain shows was still being filled on the CPU as well.
@@ -3674,6 +3678,8 @@ void append_prepared_triangles(const std::array<std::uint32_t, 256> &commands,
                          polygon.vertices[index + 1u]);
 }
 
+#include "gl_submit.inc"
+
 void rasterize_prepared_triangle_rows(psprecomp::GuestMemory &memory,
                                       const std::array<std::uint32_t, 256> &commands,
                                       const FragmentSetup &setup,
@@ -3759,6 +3765,7 @@ void rasterize_prepared_triangles(psprecomp::GuestMemory &memory,
                                   const std::vector<PreparedScreenTriangle> &triangles,
                                   GeRenderStats &stats) {
     if (triangles.empty()) return;
+    if (gl_active()) { gl_submit_triangles(memory, setup, triangles); if (!gl_compare()) return; }
     if (software_raster_skipped(commands)) return;
 
     std::int32_t min_y = triangles.front().min_y;
@@ -3843,6 +3850,7 @@ void rasterize_point(psprecomp::GuestMemory &memory,
     const bool texture_enabled = (data24(commands[0x1Eu]) & 1u) != 0u && (data24(commands[0xD3u]) & 1u) == 0u;
     if (texture_enabled && (!std::isfinite(vertex.q) || std::fabs(vertex.q) < 1.0e-20f)) return;
     const float q = texture_enabled ? vertex.q : 1.0f;
+    if (gl_active()) { gl_submit_line(memory, setup, vertex, vertex, true); if (!gl_compare()) return; }
     write_fragment(memory, commands, setup, static_cast<std::int32_t>(std::floor(vertex.x)),
                    static_cast<std::int32_t>(std::floor(vertex.y)), vertex.z,
                    vertex.u / q, vertex.v / q, vertex.color, stats, false, vertex.fog_factor);
@@ -3870,6 +3878,7 @@ void rasterize_line(psprecomp::GuestMemory &memory,
     }
     if ((data24(commands[0xD3u]) & 1u) == 0u && (data24(commands[0x50u]) & 1u) == 0u)
         ++stats.flat_shaded_primitives;
+    if (gl_active()) { gl_submit_line(memory, setup, a, b, (data24(commands[0x50u]) & 1u) == 0u); if (!gl_compare()) return; }
     const FragmentSetup &line_setup = setup;
     const bool line_texture_enabled =
         line_setup.texture_enabled && (data24(commands[0xD3u]) & 1u) == 0u;

@@ -1,5 +1,6 @@
 // Window, keyboard and gamepad for Linux (SDL2). Everything runs on the game thread, once per frame.
 #include "base/display_window.hpp"
+#include "gl_renderer.hpp"
 #include <SDL.h>
 #include <algorithm>
 #include <cmath>
@@ -14,6 +15,9 @@ enum : std::uint32_t { Select = 1, Start = 8, Up = 0x10, Right = 0x20, Down = 0x
                        Triangle = 0x1000, Circle = 0x2000, Cross = 0x4000, Square = 0x8000 };
 std::uint8_t axis(float v) { return static_cast<std::uint8_t>(std::clamp(std::lround(128.0f + v * 127.0f), 0l, 255l)); }
 void poll() {
+    // SCE_RESIZE=CALLS: tests a window size change after that many pictures
+    static int resize = [] { const char *t = std::getenv("SCE_RESIZE"); return t ? std::atoi(t) : 0; }();
+    if (resize > 0 && --resize == 0) SDL_SetWindowSize(window, 2560, 1440);
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_QUIT) closed = true;
@@ -58,7 +62,15 @@ void display_window_start() {
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "0");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) { std::cerr << "[window] " << SDL_GetError() << "\n"; closed = true; return; }
     const char *t = std::getenv("PSPRECOMP_WINDOW_SCALE"); const int scale = std::clamp(t ? std::atoi(t) : 3, 1, 8);
-    window = SDL_CreateWindow("Splinter Cell Essentials", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 480 * scale, 272 * scale, SDL_WINDOW_RESIZABLE);
+    if (gl_wanted()) { SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4); SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE); SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0); }
+    window = SDL_CreateWindow("Splinter Cell Essentials", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 480 * scale, 272 * scale, SDL_WINDOW_RESIZABLE | (gl_wanted() ? SDL_WINDOW_OPENGL : 0));
+    if (window && gl_wanted() && gl_start(window)) return;
+    if (gl_wanted()) {      // no OpenGL 4.5 here: a plain window and the CPU renderer
+        std::cerr << "[window] OpenGL is not available, using the CPU renderer\n";
+        if (window) SDL_DestroyWindow(window);
+        window = SDL_CreateWindow("Splinter Cell Essentials", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 480 * scale, 272 * scale, SDL_WINDOW_RESIZABLE);
+    }
     if (window) renderer = SDL_CreateRenderer(window, -1, 0);
     if (!renderer) { std::cerr << "[window] " << SDL_GetError() << "\n"; closed = true; return; }
     SDL_RenderSetLogicalSize(renderer, 480, 272);
@@ -66,10 +78,12 @@ void display_window_start() {
 void display_window_set_status(const char *) {}
 void display_window_set_aspect_lock(bool) noexcept {}
 void display_window_present(const psprecomp::GuestMemory &memory, const FramebufferDescription &d) {
-    if (!renderer) return;
+    if (gl_active() && gl_present_surface(d.address)) { poll(); return; }
+    if (!renderer && !gl_active()) return;
     if (d.address != 0u && d.stride != 0u) display_window_present_rgba(decode_framebuffer_rgba(memory, d), d.width, d.height); else poll();
 }
 void display_window_present_rgba(std::span<const std::byte> rgba, std::uint32_t w, std::uint32_t h) {
+    if (gl_active()) { gl_present_rgba(rgba, w, h); poll(); return; }
     if (!renderer) return;
     if (!texture || w != texture_w || h != texture_h) {
         if (texture) SDL_DestroyTexture(texture);
@@ -85,5 +99,5 @@ std::uint32_t display_window_buttons() { return input.buttons; }
 void display_window_analog(std::uint8_t &x, std::uint8_t &y) { x = input.analog_x; y = input.analog_y; }
 HostInputState display_window_input() { return input; }
 bool display_window_close_requested() { return closed; }
-void display_window_shutdown() { if (window) SDL_Quit(); window = nullptr; renderer = nullptr; texture = nullptr; pad = nullptr; }
+void display_window_shutdown() { gl_stop(); if (window) SDL_Quit(); window = nullptr; renderer = nullptr; texture = nullptr; pad = nullptr; }
 }

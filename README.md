@@ -25,6 +25,10 @@ After changing only `host/`, the same script compiles just what changed.
     ./play.sh                    # from the menu
     ./play.sh 01_1_1_COLUMBIA    # straight into a mission; names in maps.txt
 
+    SCE_RENDERER=cpu ./play.sh   # the old renderer, at PSP resolution
+
+The graphics card (OpenGL 4.5) draws at the smallest multiple of 480x272 that fills the window, up to 8x;
+`SCE_GL_SCALE=N` fixes the multiple. Without OpenGL 4.5 the game falls back to the CPU renderer.
 Keys are listed at the top of `play.sh`. The log is `logs/play.txt`.
 
 **Your save is `host/SAVEDATA/`.** It is not in this repository, so back it up separately.
@@ -36,6 +40,7 @@ Keys are listed at the top of `play.sh`. The log is `logs/play.txt`.
 | `host/main.cpp` | Does the disc launcher's job: starts the menu or mission program, passes the hand-over record between them, picks the videos, Quit |
 | `host/movies.*` | The videos, with subtitles |
 | `host/sce_hle.inc` | System calls this game needs beyond the GTA profile |
+| `host/gl_renderer.*`, `host/gl_submit.inc` | The OpenGL renderer: one shader for every PSP drawing state, and the hand-over from the PSP side |
 | `host/sdl_*` | Window, keyboard, gamepad, sound device |
 | `host/base/` | PSPRecomp's GTA host with this game's changes (system calls, graphics, sound mixer) |
 | `patches/host_base.patch` | Those changes only, against `make_host.py` + `patch_host.py` output |
@@ -52,10 +57,14 @@ Keys are listed at the top of `play.sh`. The log is `logs/play.txt`.
   Start and Select are held back for 15 vblanks after it (the game breaks if they're down on the first frame).
 - Late sound buffers (under 20 ms) join the previous one; restarting the stream instead is heard as crackle.
 - Quit Game in a mission closes the program. On a PSP it returns to the menu.
-- Use two thirds of the CPU threads for drawing; using all of them makes frames stall.
+- The game copies its loading pictures straight into video memory, so the OpenGL renderer looks for changes there.
+- Clearing ignores the depth test. Getting that wrong left old goggles pictures behind as fog.
+- `scripts/glcompare.sh` draws the same frames with both renderers and compares them. `SCE_GL_STEP=VBLANK`
+  names the first draws that differ.
+- CPU renderer: use two thirds of the CPU threads for drawing; using all of them makes frames stall.
 
 ## Not done
 
 - Multiplayer: the game is told the wireless switch is off.
-- The picture is drawn at the PSP's 480x272.
+- Textures, menus and videos keep the disc's own detail; the picture stays 16:9.
 - Later missions were only test-run for about 10 seconds each; the ending was tested by faking the hand-over.

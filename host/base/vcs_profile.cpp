@@ -9,6 +9,7 @@
 #include "framebuffer_capture.hpp"
 #include "ge_renderer.hpp"
 #include "ge_gpu_backend.hpp"
+#include "gl_renderer.hpp"
 #include "vcs_project2dfx.hpp"
 
 #include "psprecomp/common.hpp"
@@ -4281,6 +4282,7 @@ void limit_frame_rate() {
 bool execute_ge_list(psprecomp::Runtime &runtime, GeListRecord &list,
                      std::vector<GuestCallbackInvocation> &callbacks,
                      const std::atomic<std::uint32_t> *async_stall = nullptr) {
+    const GlListScope gl_list(runtime.memory());
     constexpr std::uint64_t kMaximumCommandsPerRun = 4'000'000u;
     const bool time_ge = frame_time_diag_enabled();
     const bool ge_histogram = ge_histogram_diag_enabled();
@@ -7118,6 +7120,7 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
             display_state.buffer_width,
             display_state.pixel_format,
         };
+        gl_vblank(rt.memory(), display_state.frame_buffer, display_vblank_index);
         capture_frame_if_requested(rt.memory(), displayed);
         dump_ram_if_requested(rt.memory());
         ge_gpu_backend_set_display_framebuffer(display_state.frame_buffer);

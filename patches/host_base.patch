@@ -1,6 +1,6 @@
 diff -ruN a/host/base/audio_output.cpp b/host/base/audio_output.cpp
---- a/host/base/audio_output.cpp	2026-12-29 18:01:29.246496862 -0600
-+++ b/host/base/audio_output.cpp	2026-12-29 18:01:29.248632172 -0600
+--- a/host/base/audio_output.cpp	2026-12-29 18:52:12.314442379 -0600
++++ b/host/base/audio_output.cpp	2026-12-29 18:52:12.316395560 -0600
 @@ -53,6 +53,10 @@
  constexpr std::size_t kRingFrames = kSampleRate * 2u;
  constexpr std::size_t kGuestChannels = 9u;
@@ -45,9 +45,16 @@ diff -ruN a/host/base/audio_output.cpp b/host/base/audio_output.cpp
               << " submit_avg_us=" << average_submit_us
               << " submit_max_us=" << state.submit_cpu_max_ns / 1000u << "\n";
 diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
---- a/host/base/ge_renderer.cpp	2026-12-29 18:01:29.246978535 -0600
-+++ b/host/base/ge_renderer.cpp	2026-12-29 18:01:29.249443131 -0600
-@@ -2602,6 +2602,8 @@
+--- a/host/base/ge_renderer.cpp	2026-12-29 18:52:12.314858709 -0600
++++ b/host/base/ge_renderer.cpp	2026-12-29 18:52:12.320009804 -0600
+@@ -1,5 +1,6 @@
+ #include "ge_renderer.hpp"
+ #include "ge_gpu_backend.hpp"
++#include "gl_renderer.hpp"
+ #include "vcs_config.hpp"
+ #include "vcs_project2dfx.hpp"
+ #include "vcs_fps_overlay.hpp"
+@@ -2602,6 +2603,8 @@
      Color texture_env{};
      bool texture_use_alpha{};
      bool texture_double_color{};
@@ -56,7 +63,15 @@ diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
  };
  
  
-@@ -2670,6 +2672,9 @@
+@@ -2650,6 +2653,7 @@
+     setup.depth_test_enabled = (data24(commands[0x23u]) & 1u) != 0u;
+     setup.depth_function = data24(commands[0xDEu]) & 7u;
+     setup.depth_write_enabled = (data24(commands[0xE7u]) & 1u) == 0u;
++    if (setup.clear_mode) { setup.depth_test_enabled = false; setup.depth_write_enabled = setup.clear_depth; }   // clearing ignores the depth test
+     const std::uint32_t blend_mode = data24(commands[0xDFu]);
+     setup.blend_enabled = (data24(commands[0x21u]) & 1u) != 0u;
+     setup.blend_equation = (blend_mode >> 8u) & 7u;
+@@ -2670,6 +2674,9 @@
      setup.texture_double_color = (texfunc & 0x10000u) != 0u;
      setup.texture_env = unpack32(data24(commands[0xCAu]) | 0xFF000000u);
  
@@ -66,7 +81,7 @@ diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
      setup.valid = true;
      return setup;
  }
-@@ -2678,9 +2683,9 @@
+@@ -2678,9 +2685,9 @@
      // Only registers consumed by make_fragment_setup participate. Most city
      // draws repeat this state for long runs, so avoid decoding it again until a
      // relevant register actually changes.
@@ -78,7 +93,7 @@ diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
      struct Cache {
          std::array<std::uint32_t, regs.size()> values{};
          FragmentSetup setup{};
-@@ -2753,6 +2758,15 @@
+@@ -2753,6 +2760,15 @@
      return out;
  }
  
@@ -94,7 +109,23 @@ diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
  bool compare_value(std::uint32_t function, std::uint32_t left, std::uint32_t right) noexcept {
      switch (function & 7u) {
      case 0u: return false;
-@@ -3017,6 +3031,7 @@
+@@ -2882,6 +2898,7 @@
+     return passed;
+ }
+ 
++void gl_submit_rectangle(const psprecomp::GuestMemory &memory, const FragmentSetup &setup, const Vertex &a, const Vertex &b);
+ void rasterize_rectangle(psprecomp::GuestMemory &memory,
+                          const std::array<std::uint32_t, 256> &commands,
+                          const FragmentSetup &setup,
+@@ -2889,6 +2906,7 @@
+     record_screen_vertex(stats, a);
+     record_screen_vertex(stats, b);
+     if (!setup.valid) return;
++    if (gl_active()) { gl_submit_rectangle(memory, setup, a, b); if (!gl_compare()) return; }
+     // The triangle path has skipped GPU-owned surfaces since Stage 35; this one
+     // never did, so every sceGuClear and every full-screen blit into the surface
+     // the swapchain shows was still being filled on the CPU as well.
+@@ -3017,6 +3035,7 @@
                  source = apply_texture_function(source, sample_texture(memory, setup.texture, u, v), setup);
              }
              if (!clear_mode && !alpha_test(source, setup)) continue;
@@ -102,7 +133,7 @@ diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
              const float zf = static_cast<float>(a.z) + (static_cast<float>(b.z) - a.z) * ((tx + ty) * 0.5f);
              const std::uint16_t z = static_cast<std::uint16_t>(std::clamp(zf, 0.0f, 65535.0f));
              if (!depth_test_and_write(memory, setup, x, y, z, clear_mode && clear_depth)) continue;
-@@ -3241,7 +3256,7 @@
+@@ -3241,7 +3260,7 @@
                      const std::array<std::uint32_t, 256> &commands,
                      const FragmentSetup &setup,
                      std::int32_t x, std::int32_t y, float zf, float u, float v,
@@ -111,7 +142,7 @@ diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
      if (!depth_resolved) {
          if (!setup.valid || x < 0 || y < 0 ||
              x >= static_cast<std::int32_t>(setup.framebuffer_stride)) {
-@@ -3266,6 +3281,7 @@
+@@ -3266,6 +3285,7 @@
      if (setup.texture_enabled && !setup.clear_mode)
          source = apply_texture_function(source, sample_texture(memory, setup.texture, u, v), setup);
      if (!setup.clear_mode && !alpha_test(source, setup)) return false;
@@ -119,7 +150,16 @@ diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
      if (!depth_before_shading &&
          !depth_test_and_write(memory, setup, x, y, z, setup.clear_mode && setup.clear_depth))
          return false;
-@@ -3730,7 +3746,9 @@
+@@ -3658,6 +3678,8 @@
+                          polygon.vertices[index + 1u]);
+ }
+ 
++#include "gl_submit.inc"
++
+ void rasterize_prepared_triangle_rows(psprecomp::GuestMemory &memory,
+                                       const std::array<std::uint32_t, 256> &commands,
+                                       const FragmentSetup &setup,
+@@ -3730,7 +3752,9 @@
                  ? triangle.provoking_color
                  : perspective_color(a, b, c, l0, l1, l2, denominator);
              write_fragment(memory, commands, setup, x, y, z, u, v, color,
@@ -130,8 +170,19 @@ diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
          }
      }
  }
-@@ -3827,7 +3845,7 @@
+@@ -3741,6 +3765,7 @@
+                                   const std::vector<PreparedScreenTriangle> &triangles,
+                                   GeRenderStats &stats) {
+     if (triangles.empty()) return;
++    if (gl_active()) { gl_submit_triangles(memory, setup, triangles); if (!gl_compare()) return; }
+     if (software_raster_skipped(commands)) return;
+ 
+     std::int32_t min_y = triangles.front().min_y;
+@@ -3825,9 +3850,10 @@
+     const bool texture_enabled = (data24(commands[0x1Eu]) & 1u) != 0u && (data24(commands[0xD3u]) & 1u) == 0u;
+     if (texture_enabled && (!std::isfinite(vertex.q) || std::fabs(vertex.q) < 1.0e-20f)) return;
      const float q = texture_enabled ? vertex.q : 1.0f;
++    if (gl_active()) { gl_submit_line(memory, setup, vertex, vertex, true); if (!gl_compare()) return; }
      write_fragment(memory, commands, setup, static_cast<std::int32_t>(std::floor(vertex.x)),
                     static_cast<std::int32_t>(std::floor(vertex.y)), vertex.z,
 -                   vertex.u / q, vertex.v / q, vertex.color, stats);
@@ -139,7 +190,15 @@ diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
  }
  
  void rasterize_line(psprecomp::GuestMemory &memory,
-@@ -3872,7 +3890,8 @@
+@@ -3852,6 +3878,7 @@
+     }
+     if ((data24(commands[0xD3u]) & 1u) == 0u && (data24(commands[0x50u]) & 1u) == 0u)
+         ++stats.flat_shaded_primitives;
++    if (gl_active()) { gl_submit_line(memory, setup, a, b, (data24(commands[0x50u]) & 1u) == 0u); if (!gl_compare()) return; }
+     const FragmentSetup &line_setup = setup;
+     const bool line_texture_enabled =
+         line_setup.texture_enabled && (data24(commands[0xD3u]) & 1u) == 0u;
+@@ -3872,7 +3899,8 @@
          write_fragment(memory, commands, line_setup,
                         static_cast<std::int32_t>(std::floor(a.x + dx * t)),
                         static_cast<std::int32_t>(std::floor(a.y + dy * t)),
@@ -149,7 +208,7 @@ diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
      }
  }
  
-@@ -4000,6 +4019,109 @@
+@@ -4000,6 +4028,109 @@
      return true;
  }
  
@@ -259,7 +318,7 @@ diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
  bool render_ge_primitive(psprecomp::GuestMemory &memory,
                           const std::array<std::uint32_t, 256> &commands,
                           const GeTransformState &transform,
-@@ -4244,7 +4366,7 @@
+@@ -4244,7 +4375,7 @@
  
      // Rectangle primitives are a through-mode construct. Unknown primitive families
      // still advance the stream so malformed or future lists do not desynchronize it.
@@ -268,7 +327,7 @@ diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
          if (collect_diagnostic_stats) ++stats.unsupported_primitives;
          advance_stream();
          error.clear();
-@@ -4811,6 +4933,22 @@
+@@ -4811,6 +4942,22 @@
          }
      }
  
@@ -292,8 +351,8 @@ diff -ruN a/host/base/ge_renderer.cpp b/host/base/ge_renderer.cpp
      //
      // Ported from ThirteenAG's WidescreenFixesPack, plugin
 diff -ruN a/host/base/ge_renderer.hpp b/host/base/ge_renderer.hpp
---- a/host/base/ge_renderer.hpp	2026-12-29 18:01:29.247108779 -0600
-+++ b/host/base/ge_renderer.hpp	2026-12-29 18:01:29.249558437 -0600
+--- a/host/base/ge_renderer.hpp	2026-12-29 18:52:12.314965970 -0600
++++ b/host/base/ge_renderer.hpp	2026-12-29 18:52:12.320362956 -0600
 @@ -91,6 +91,11 @@
  // persistent matrix state. Returns false only when the guest stream is malformed.
  // Vertex formats not implemented by this checkpoint are skipped while still
@@ -307,8 +366,8 @@ diff -ruN a/host/base/ge_renderer.hpp b/host/base/ge_renderer.hpp
                           const std::array<std::uint32_t, 256> &commands,
                           const GeTransformState &transform,
 diff -ruN a/host/base/vcs_media_decoder.cpp b/host/base/vcs_media_decoder.cpp
---- a/host/base/vcs_media_decoder.cpp	2026-12-29 18:01:29.247358236 -0600
-+++ b/host/base/vcs_media_decoder.cpp	2026-12-29 18:01:29.249940653 -0600
+--- a/host/base/vcs_media_decoder.cpp	2026-12-29 18:52:12.315192555 -0600
++++ b/host/base/vcs_media_decoder.cpp	2026-12-29 18:52:12.321961051 -0600
 @@ -208,7 +208,7 @@
  namespace {
  
@@ -340,8 +399,8 @@ diff -ruN a/host/base/vcs_media_decoder.cpp b/host/base/vcs_media_decoder.cpp
      state.diag = diag;
      if (diag) std::fprintf(stderr, "[pmf-audio] elementary=%zu bytes\n", state.stream.size());
 diff -ruN a/host/base/vcs_media_decoder.hpp b/host/base/vcs_media_decoder.hpp
---- a/host/base/vcs_media_decoder.hpp	2026-12-29 18:01:29.247377702 -0600
-+++ b/host/base/vcs_media_decoder.hpp	2026-12-29 18:01:29.249971461 -0600
+--- a/host/base/vcs_media_decoder.hpp	2026-12-29 18:52:12.315210479 -0600
++++ b/host/base/vcs_media_decoder.hpp	2026-12-29 18:52:12.322001286 -0600
 @@ -66,7 +66,8 @@
      PmfAudioDecoder(PmfAudioDecoder &&) noexcept;
      PmfAudioDecoder &operator=(PmfAudioDecoder &&) noexcept;
@@ -353,9 +412,17 @@ diff -ruN a/host/base/vcs_media_decoder.hpp b/host/base/vcs_media_decoder.hpp
      [[nodiscard]] bool is_open() const noexcept;
      void close() noexcept;
 diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
---- a/host/base/vcs_profile.cpp	2026-12-29 18:01:29.247422597 -0600
-+++ b/host/base/vcs_profile.cpp	2026-12-29 18:01:29.250125800 -0600
-@@ -52,6 +52,14 @@
+--- a/host/base/vcs_profile.cpp	2026-12-29 18:52:12.315252858 -0600
++++ b/host/base/vcs_profile.cpp	2026-12-29 18:52:12.322284978 -0600
+@@ -9,6 +9,7 @@
+ #include "framebuffer_capture.hpp"
+ #include "ge_renderer.hpp"
+ #include "ge_gpu_backend.hpp"
++#include "gl_renderer.hpp"
+ #include "vcs_project2dfx.hpp"
+ 
+ #include "psprecomp/common.hpp"
+@@ -52,6 +53,14 @@
  }
  
  namespace vcs {
@@ -370,7 +437,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
  static std::filesystem::path sce_resolve(const psprecomp::Runtime &runtime, const std::string &psp_path);
  
  namespace {
-@@ -1341,9 +1349,9 @@
+@@ -1341,9 +1350,9 @@
      return end != text && *end == '\0' ? static_cast<std::uint64_t>(value) : fallback;
  }
  
@@ -383,7 +450,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
          constexpr std::array<const char *, 8> suffixes{"", "2", "3", "4", "5", "6", "7", "8"};
          for (std::size_t index = 0; index < values.size(); ++index) {
              const std::string suffix = suffixes[index];
-@@ -1367,6 +1375,15 @@
+@@ -1367,6 +1376,15 @@
                  value.has_ly = true;
              }
          }
@@ -399,7 +466,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
          return values;
      }();
      return configs;
-@@ -1426,6 +1443,10 @@
+@@ -1426,6 +1444,10 @@
      for (const ControllerPulseConfig &pulse : controller_pulse_configs()) {
          if (controller_pulse_active(pulse)) buttons |= pulse.buttons;
      }
@@ -410,7 +477,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
      return buttons;
  }
  
-@@ -2483,7 +2504,13 @@
+@@ -2483,7 +2505,13 @@
          return (sample_frames * 1000000ull) / rate;
      };
      std::uint64_t start = channel.queue_anchor_us + elapsed_us(channel.queued_frames);
@@ -425,7 +492,15 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
          // Either the first buffer of a stream, or the guest fell far enough
          // behind that the queue really did drain.  Both are genuine
          // discontinuities: restart the anchor here.
-@@ -4369,6 +4396,19 @@
+@@ -4254,6 +4282,7 @@
+ bool execute_ge_list(psprecomp::Runtime &runtime, GeListRecord &list,
+                      std::vector<GuestCallbackInvocation> &callbacks,
+                      const std::atomic<std::uint32_t> *async_stall = nullptr) {
++    const GlListScope gl_list(runtime.memory());
+     constexpr std::uint64_t kMaximumCommandsPerRun = 4'000'000u;
+     const bool time_ge = frame_time_diag_enabled();
+     const bool ge_histogram = ge_histogram_diag_enabled();
+@@ -4369,6 +4398,19 @@
          case kGeCommandIndexAddress:
              ge_state.index_address = ge_relative_address(data);
              break;
@@ -445,7 +520,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
          case kGeCommandPrimitive: {
              if (ge_histogram) ++list.primitive_commands;
              const std::uint32_t draw_vertex_address = ge_state.vertex_address;
-@@ -4510,8 +4550,32 @@
+@@ -4510,8 +4552,32 @@
                                << ge_state.transform.world[10] << ',' << ge_state.transform.world[11]
                                << " viewT=" << ge_state.transform.view[9] << ','
                                << ge_state.transform.view[10] << ',' << ge_state.transform.view[11]
@@ -480,7 +555,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
                      std::cerr.unsetf(std::ios::floatfield);
                  }
              }
-@@ -4554,7 +4618,10 @@
+@@ -4554,7 +4620,10 @@
                  ge_execution_stop(runtime, "GE BBOX failed at " + psprecomp::hex32(op_pc) + ": " + bbox_error);
                  return false;
              }
@@ -492,7 +567,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
              ge_state.vertex_address = result.next_vertex_address;
              ge_state.index_address = result.next_index_address;
              break;
-@@ -6866,7 +6933,9 @@
+@@ -6866,7 +6935,9 @@
              }
              set_success(ctx);
              const bool waited = std::exchange(display_waited_since_swap, false);
@@ -503,7 +578,15 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
                  display_swap_wait(rt, ctx);
                  display_waited_since_swap = false;
              }
-@@ -7187,7 +7256,7 @@
+@@ -7049,6 +7120,7 @@
+             display_state.buffer_width,
+             display_state.pixel_format,
+         };
++        gl_vblank(rt.memory(), display_state.frame_buffer, display_vblank_index);
+         capture_frame_if_requested(rt.memory(), displayed);
+         dump_ram_if_requested(rt.memory());
+         ge_gpu_backend_set_display_framebuffer(display_state.frame_buffer);
+@@ -7187,7 +7259,7 @@
              }
              savedata_utility = SavedataUtilityState{UtilityStatus::Init, parameter, false};
              rt.memory().store32(parameter + kUtilityCommonResultOffset, 0u);
@@ -512,7 +595,7 @@ diff -ruN a/host/base/vcs_profile.cpp b/host/base/vcs_profile.cpp
                  std::cerr << "[hle] savedata init mode=" << rt.memory().load32(parameter + kSavedataModeOffset)
                            << " game=" << read_fixed_string(rt.memory(), parameter + kSavedataGameNameOffset, 13u)
                            << " save=" << read_fixed_string(rt.memory(), parameter + kSavedataSaveNameOffset, 20u)
-@@ -7209,7 +7278,7 @@
+@@ -7209,7 +7281,7 @@
                  rt.memory().store32(savedata_utility.parameter_address + kUtilityCommonResultOffset, result);
                  savedata_utility.operation_complete = true;
                  savedata_utility.status = UtilityStatus::Quit;
